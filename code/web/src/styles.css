@@ -1946,3 +1946,9 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .qt-usage-link:hover { text-decoration: underline; }
 .nav-btn.warn { color: var(--warn); }
 @media (max-width: 1100px) { .qt-pop { left: 68px; } }
+
+/* 用量弹出：不透明（玻璃风格的面板是半透明的，弹在聊天列表上会糊），原因最多两行、点开看全文 */
+.qt-pop .qt { background: var(--panel-solid); }
+.qt-pop-mask { background: rgba(15, 23, 42, .12); }
+.qt-errline { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-align: left; border: 0; padding: 6px 8px; margin-top: 2px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); font: inherit; font-size: 12px; line-height: 1.5; cursor: pointer; overflow-wrap: anywhere; }
+.qt-errline.open { -webkit-line-clamp: unset; display: block; }

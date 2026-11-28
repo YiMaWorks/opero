@@ -196,6 +196,23 @@ async function quotaHost(kind: 'claude' | 'codex'): Promise<string | undefined> 
   if (local.code === 0) return hosts.LOCAL
   return all<Server>('servers').find((sv) => sv.id !== hosts.LOCAL && sv.via === 'agent' && sv.online && sv.executors?.[kind])?.id
 }
+/** 网络被挡（地区不支持、连不上）：换一台再试 */
+const NET_BLOCK = /unsupported region|isn't allowed|not available in your|Request blocked|ENOTFOUND|ETIMEDOUT|ECONNREFUSED|ECONNRESET|EAI_AGAIN|fetch failed|Unable to connect/i
+const regionText = (raw: string) => (/region|isn't allowed|not available in your|blocked/i.test(raw) ? 'Anthropic 说这台所在的地区不支持' : '连不上 Anthropic')
+const hostName = (host: string) => (hosts.isLocal(host) ? 'Opero 这台' : get<Server>('servers', host)?.name ?? host)
+/** 问用量的候选服务器：上次这种执行器干活成功的那台 → Opero 这台（装了的话）→ 别的在线、装了的 Agent 服务器 */
+async function quotaHosts(kind: 'claude' | 'codex'): Promise<string[]> {
+  const out: string[] = []
+  const ok = kvGet<Record<string, string>>('aiOkHost', {})[kind]
+  const usable = (id?: string) => !!id && (hosts.isLocal(id) || (() => { const sv = get<Server>('servers', id); return !!sv && sv.via === 'agent' && sv.online && !!sv.executors?.[kind] })())
+  if (usable(ok)) out.push(ok!)
+  if (!out.includes(hosts.LOCAL)) {
+    const local = await hosts.runAiOn(hosts.LOCAL, hosts.execBin(kind, hosts.LOCAL), ['--version'], { timeoutMs: 15_000 })
+    if (local.code === 0) out.push(hosts.LOCAL)
+  }
+  for (const sv of all<Server>('servers')) if (sv.id !== hosts.LOCAL && usable(sv.id) && !out.includes(sv.id)) out.push(sv.id)
+  return out
+}
 export async function pollCodexQuota(id: string) {
   if (codexMode(id) !== 'chatgpt') return undefined
   const host = await quotaHost('codex')
@@ -212,32 +229,47 @@ export async function probeClaudeQuota(id: string, probe = true): Promise<string
   if (!isOat(claudeKey(id), id)) return 'skip'
   const direct = await quota.readClaude(id, claudeKey(id))
   if (direct.ok) return 'ok'
-  if (!probe || ![401, 403, 404].includes(direct.status)) { if (direct.status !== 429) quota.noteError(id, 'claude', direct.why); return 'no-data' }
+  // 退回测试请求：接口不认令牌（401 / 403 / 404），或者对这个账号一直 429、从没问到过（等也没用）；只在主人点刷新时
+  const fallback = [401, 403, 404].includes(direct.status) || (direct.status === 429 && quota.pollBlocked(id))
+  // 没点刷新：权限不够 / 限流的不写错误（不是出了问题，只是查不了，等主人点刷新）
+  if (!probe || !fallback) { if (direct.status !== 429 && !direct.noScope) quota.noteError(id, 'claude', direct.why); return 'no-data' }
   const q = quota.quotaOf(id)
   if (q && q.src === 'probe' && Date.now() - q.at < 3 * 60_000) return 'recent'
-  const host = await quotaHost('claude')
-  if (!host) { quota.noteError(id, 'claude', '没有哪台装了 Claude Code：到「AI 执行器」装一个'); return 'no-host' }
-  const { env, secrets } = aiEnv('claude', host, undefined, id)
-  const r = await hosts.runAiOn(host, hosts.claudeBin(host), ['-p', '只回一个字：好', '--model', 'claude-haiku-5-5', '--max-turns', '1', '--output-format', 'stream-json', '--verbose'], { env, timeoutMs: 120_000 })
-  let got = false
-  let fail = ''
-  for (const line of r.out.split('\n')) {
-    try {
-      const ev = JSON.parse(line)
-      if (ev.type === 'rate_limit_event') { quota.noteClaude(id, ev.rate_limit_info, 'probe'); got = true }
-      // 出错的原因在 result 里（比如「Not logged in」、到上限、模型不能用）
-      if (ev.type === 'result' && ev.is_error) fail = String(ev.result ?? ev.subtype ?? '')
-    } catch { /* 不是 JSON */ }
-  }
-  if (!got) {
+  // 在哪台发：上次 Claude 干活成功的那台优先（它的网络、出口肯定通），再 Opero 这台、别的在线服务器；
+  // 一台被「地区不支持 / 网络不通」挡了就换下一台（Opero 装在国内时，本机发会被 Anthropic 按地区拒掉）
+  const cands = await quotaHosts('claude')
+  if (!cands.length) { quota.noteError(id, 'claude', '没有哪台装了 Claude Code：到「AI 执行器」装一个'); return 'no-host' }
+  const tried: string[] = []
+  let last = ''
+  let blocked = false
+  for (const host of cands) {
+    const { env, secrets } = aiEnv('claude', host, undefined, id)
+    const r = await hosts.runAiOn(host, hosts.claudeBin(host), ['-p', '只回一个字：好', '--model', 'claude-haiku-5-5', '--max-turns', '1', '--output-format', 'stream-json', '--verbose'], { env, timeoutMs: 120_000 })
+    let got = false
+    let fail = ''
+    for (const line of r.out.split('\n')) {
+      try {
+        const ev = JSON.parse(line)
+        if (ev.type === 'rate_limit_event') { quota.noteClaude(id, ev.rate_limit_info, 'probe'); got = true }
+        // 出错的原因在 result 里（比如「Not logged in」、到上限、地区不支持）
+        if (ev.type === 'result' && ev.is_error) fail = String(ev.result ?? ev.subtype ?? '')
+      } catch { /* 不是 JSON */ }
+    }
+    if (got) { kvSet('aiOkHost', { ...kvGet<Record<string, string>>('aiOkHost', {}), claude: host }); return 'ok' }
     const plain = scrub(r.out, secrets).split('\n').filter((x) => x && !x.startsWith('{')).pop() ?? ''
-    const why = fail ? `测试请求失败：${scrub(fail, secrets).slice(0, 160)}`
-      : plain ? plain.slice(0, 160)
-      : r.code === 0 ? '测试请求成功了，但 Claude Code 这次没报用量（它只在用量有变化时才报）；员工下次用这个账号干活时会更新'
-      : `测试请求没跑完（退出码 ${r.code}）`
-    quota.noteError(id, 'claude', `官方用量接口不认这个令牌（${direct.why}）；${why}`)
+    const raw = scrub(fail || plain, secrets)
+    const name = hostName(host)
+    tried.push(name)
+    if (NET_BLOCK.test(raw)) { blocked = true; last = `在「${tried.join('」「')}」上都被挡了（${regionText(raw)}）`; continue }
+    blocked = false
+    last = raw ? `在「${name}」上：${raw.slice(0, 120)}`
+      : r.code === 0 ? 'Claude Code 这次没报用量（它只在用量有变化时才报）；员工下次用这个账号干活时会更新'
+      : `在「${name}」上没跑完（退出码 ${r.code}）`
+    break
   }
-  return got ? 'ok' : 'no-data'
+  const fix = blocked ? '：到「AI 执行器」给 Claude 设网络出口，或者接入一台海外服务器' : ''
+  quota.noteError(id, 'claude', `测试请求没拿到用量，${last}${fix}`)
+  return 'no-data'
 }
 /** 每 10 分钟问一次所有订阅账号的用量（Codex 的 app-server、Claude 的官方用量接口，都不花额度） */
 export function startQuotaLoop() {
@@ -944,6 +976,8 @@ function finish(l: Live, code: number | null) {
   const emp = get<Employee>('employees', l.emp)
   if (l.ctx && emp) saveEmp(emp.id, { contextUsed: Math.min(100, Math.round((100 * l.ctx) / 200_000)) })
   recordRun(l.runId, l.emp, l.ok && !l.stopped, l.cost, l.tokens, l.ws?.id ?? '')
+  // 记下这种执行器上次在哪台干活成功（问用量时先用这台：它的网络、出口是通的）
+  if (l.ok && !l.stopped && (l.exec === 'claude' || l.exec === 'codex')) kvSet('aiOkHost', { ...kvGet<Record<string, string>>('aiOkHost', {}), [l.exec]: l.host })
   if (emp) budgetWarn(emp, l.sid)
   // 收尾：记忆仓库提交、项目提交推送，做完再放下一条排队的（免得两轮同时动 git）
   const ok = l.ok && !l.stopped

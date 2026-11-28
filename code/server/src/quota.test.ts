@@ -92,10 +92,10 @@ test('Claude 官方用量接口：两个窗口一起记（utilization 是 0–10
     assert.ok(q.five!.resetsAt! > Date.now() + 1.9 * 3600_000)
     globalThis.fetch = (async () => new Response('{"error":{"message":"OAuth token does not meet scope requirement"}}', { status: 403 })) as typeof fetch
     const bad = await quota.readClaude('c9', 't')
-    assert.ok(!bad.ok && bad.status === 403 && /scope/.test(bad.why))
+    assert.ok(!bad.ok && bad.status === 403 && bad.noScope && /setup-token/.test(bad.why), '权限不够说清楚')
     assert.equal(quota.view('c9')!.week?.used, 36, '没问到不动原来的数')
     globalThis.fetch = (async () => { throw Object.assign(new TypeError('fetch failed'), { cause: new Error('connect ETIMEDOUT') }) }) as typeof fetch
-    const down = await quota.readClaude('c9', 't')
+    const down = await quota.readClaude('c9', 't2') // 换个令牌（上面那个已经记成「查不了」）
     assert.ok(!down.ok && down.status === 0 && /网络出口/.test(down.why), '连不上指到网络出口')
   } finally { globalThis.fetch = real }
 })
@@ -106,7 +106,7 @@ test('官方用量接口限流（429）：按 Retry-After 等，等的时候不�
   try {
     globalThis.fetch = (async () => { calls++; return new Response('Rate limited. Please try again later.', { status: 429, headers: { 'retry-after': '120' } }) }) as typeof fetch
     const a = await quota.readClaude('c10', 't')
-    assert.ok(!a.ok && a.status === 429 && /查得太勤/.test(a.why))
+    assert.ok(!a.ok && a.status === 429 && /一直限流/.test(a.why), '从没问到过的账号：一直限流')
     const q1 = quota.quotaOf('c10')!
     assert.ok(q1.retryAt! >= Date.now() + 9 * 60_000, '没说多久就至少 10 分钟（120 秒比 10 分钟短）')
     const b = await quota.readClaude('c10', 't')
@@ -124,5 +124,44 @@ test('官方用量接口限流（429）：按 Retry-After 等，等的时候不�
     assert.equal(q.retryAt, undefined)
     assert.equal(q.err, undefined)
     assert.equal(q.five?.used, 10)
+  } finally { globalThis.fetch = real }
+})
+
+test('官方用量接口对某个账号从没问到过、一直 429：说成「一直限流」，点刷新改用测试请求（pollBlocked）；问到过的才是「查得太勤」', async () => {
+  const real = globalThis.fetch
+  try {
+    globalThis.fetch = (async () => new Response('Rate limited.', { status: 429 })) as typeof fetch
+    const a = await quota.readClaude('c11', 't')
+    assert.ok(!a.ok && /一直限流/.test(a.why))
+    assert.equal(quota.pollBlocked('c11'), true)
+    // 问到过一次的账号再被限流：是查得太勤，不算一直限流
+    globalThis.fetch = (async () => new Response(JSON.stringify({ five_hour: { utilization: 1, resets_at: null }, seven_day: { utilization: 2, resets_at: null } }))) as typeof fetch
+    assert.ok((await quota.readClaude('c12', 't')).ok)
+    globalThis.fetch = (async () => new Response('Rate limited.', { status: 429 })) as typeof fetch
+    const b = await quota.readClaude('c12', 't')
+    assert.ok(!b.ok && /查得太勤/.test(b.why))
+    assert.equal(quota.pollBlocked('c12'), false)
+  } finally { globalThis.fetch = real }
+})
+
+test('令牌权限不够（403 user:profile，setup-token）：记住这个令牌、不再问；干活报的用量不会把它冲掉；换了令牌再试', async () => {
+  const real = globalThis.fetch
+  let calls = 0
+  try {
+    globalThis.fetch = (async () => { calls++; return new Response(JSON.stringify({ type: 'error', error: { type: 'permission_error', message: 'OAuth token does not meet scope requirement user:profile', details: { error_code: 'oauth_scope_insufficient' } } }), { status: 403 }) }) as typeof fetch
+    const a = await quota.readClaude('c13', 'tok-A')
+    assert.ok(!a.ok && a.status === 403 && a.noScope)
+    assert.equal(quota.quotaOf('c13')!.err, undefined, '只是查不了，不当成出错')
+    await quota.readClaude('c13', 'tok-A')
+    assert.equal(calls, 1, '同一个令牌不再问')
+    quota.noteClaude('c13', { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.07, resetsAt: inH(3) }, seven_day: { utilization: 0.26, resetsAt: inH(90) } } }, 'probe')
+    const q = quota.quotaOf('c13')!
+    assert.equal(q.five?.used, 7)
+    assert.equal(q.week?.used, 26)
+    assert.ok(q.pollNo, '测试请求记的用量不冲掉「查不了」')
+    await quota.readClaude('c13', 'tok-A')
+    assert.equal(calls, 1)
+    await quota.readClaude('c13', 'tok-B')
+    assert.equal(calls, 2, '换了令牌（比如重新完整登录）再试')
   } finally { globalThis.fetch = real }
 })

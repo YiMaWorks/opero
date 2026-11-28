@@ -5,6 +5,7 @@
 //   Codex：能主动问——`codex app-server` 的 account/rateLimits/read（一行一个 JSON：initialize → initialized → 请求），
 //     primary / secondary 各有 usedPercent、windowDurationMins、resetsAt（秒）。不花钱、不占额度，打开页面和每 10 分钟问一次。
 // 派活挑账号时也看这个（runner.pickAccount）：剩得多的优先，员工指定的账号快用完（剩 < 5%）就先用别的。
+import crypto from 'node:crypto'
 import { kvGet, kvSet, get } from './db.ts'
 import * as hosts from './hosts.ts'
 import type { Credential } from './types.ts'
@@ -12,7 +13,11 @@ import type { Credential } from './types.ts'
 export interface Win { used: number; resetsAt?: number; mins?: number }
 export interface Quota { kind: 'claude' | 'codex'; five?: Win; week?: Win; limited?: boolean; at: number; src: 'run' | 'poll' | 'probe'; err?: string; plan?: string
   /** 官方用量接口限流（429）：这个时间之前不再问；backoff = 这次等了多久（连着被限流就翻倍，最多 1 小时） */
-  retryAt?: number; backoff?: number }
+  retryAt?: number; backoff?: number
+  /** 上一次官方用量接口问到的时间（没有 = 从没问到过：一直 429 的账号，点刷新改用测试请求） */
+  pollOk?: number
+  /** 官方用量接口说这个令牌权限不够（403 user:profile，`claude setup-token` 生成的就是这样）：记下令牌指纹，换了令牌才再试 */
+  pollNo?: string }
 
 const all = () => kvGet<Record<string, Quota>>('quota', {})
 const save = (id: string, q: Quota) => kvSet('quota', { ...all(), [id]: q })
@@ -27,7 +32,7 @@ const fresh = (w?: Win) => (w && (!w.resetsAt || w.resetsAt > Date.now()) ? w : 
 export function noteClaude(cred: string | undefined, info: any, src: 'run' | 'probe' = 'run') {
   if (!cred || !info || typeof info !== 'object') return
   const old = quotaOf(cred)
-  const q: Quota = { kind: 'claude', five: old?.five, week: old?.week, at: Date.now(), src }
+  const q: Quota = { kind: 'claude', five: old?.five, week: old?.week, at: Date.now(), src, pollOk: old?.pollOk, pollNo: old?.pollNo }
   const u = info.unifiedWindows ?? {}
   const win = (x: any): Win | undefined => (x && x.utilization !== undefined ? { used: pct(x.utilization, true) ?? 0, resetsAt: ms(x.resetsAt) } : undefined)
   q.five = win(u.five_hour) ?? q.five
@@ -44,10 +49,19 @@ export function noteClaude(cred: string | undefined, info: any, src: 'run' | 'pr
 /** Claude 订阅账号：直接问官方的用量接口（Claude Code 的 /usage 就是问它）——不花额度、两个窗口一起回。
  *  GET https://api.anthropic.com/api/oauth/usage（订阅令牌），回 { five_hour: { utilization: 0–100, resets_at: ISO }, seven_day: {…} }。
  *  回 'ok' 记好了；回字符串 = 没问到的原因（status 是 HTTP 状态，0 = 连不上），调用方决定要不要退回「发一条最小的」 */
+/** 429 时说什么：问到过的是真的问太勤了；从没问到过的是这个接口一直不给这个令牌查（等也没用） */
+const limitedWhy = (q: Quota | undefined, retryAt: number) => (q?.pollOk
+  ? `官方暂时不让查（查得太勤），${hhmm(retryAt)} 后自动再查`
+  : '官方用量接口对这个账号一直限流（429），点右上角刷新改用测试请求查')
+/** 官方用量接口对这个账号从没问到过、一直 429：点刷新时改用测试请求 */
+export const pollBlocked = (id: string) => { const q = quotaOf(id); return !q?.pollOk && !!q?.backoff }
 const hhmm = (t: number) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` }
-export async function readClaude(id: string, token: string): Promise<{ ok: true } | { ok: false; status: number; why: string }> {
+export const NO_SCOPE = '这个令牌查不了官方用量接口（`claude setup-token` 生成的令牌只能调模型）：点右上角刷新，用一条最小的测试请求查'
+const fingerprint = (token: string) => crypto.createHash('sha256').update(token).digest('hex').slice(0, 16)
+export async function readClaude(id: string, token: string): Promise<{ ok: true } | { ok: false; status: number; why: string; noScope?: boolean }> {
   const before = quotaOf(id)
-  if (before?.retryAt && before.retryAt > Date.now()) return { ok: false, status: 429, why: `官方暂时不让查（查得太勤），${hhmm(before.retryAt)} 后自动再查` }
+  if (before?.pollNo && before.pollNo === fingerprint(token)) return { ok: false, status: 403, why: NO_SCOPE, noScope: true }
+  if (before?.retryAt && before.retryAt > Date.now()) return { ok: false, status: 429, why: limitedWhy(before, before.retryAt) }
   let r: Response
   try {
     r = await fetch('https://api.anthropic.com/api/oauth/usage', { headers: { Authorization: `Bearer ${token}`, 'anthropic-beta': 'oauth-2025-04-20', 'User-Agent': 'opero' }, signal: AbortSignal.timeout(15_000) })
@@ -61,12 +75,18 @@ export async function readClaude(id: string, token: string): Promise<{ ok: true 
     const said = ra ? (/^\d+$/.test(ra) ? Number(ra) * 1000 : Date.parse(ra) - Date.now()) : NaN
     const wait = Math.min(60 * 60_000, Math.max(Number.isFinite(said) && said > 0 ? said : 0, before?.backoff ? before.backoff * 2 : 10 * 60_000))
     const retryAt = Date.now() + wait
-    save(id, { ...(before ?? { kind: 'claude', at: 0, src: 'poll' }), kind: 'claude', retryAt, backoff: wait, err: `官方暂时不让查（查得太勤），${hhmm(retryAt)} 后自动再查` })
-    return { ok: false, status: 429, why: `官方暂时不让查（查得太勤），${hhmm(retryAt)} 后自动再查` }
+    const why = limitedWhy(before, retryAt)
+    save(id, { ...(before ?? { kind: 'claude', at: 0, src: 'poll' }), kind: 'claude', retryAt, backoff: wait, err: why })
+    return { ok: false, status: 429, why }
   }
   const text = await r.text()
   let j: any = null
   try { j = JSON.parse(text) } catch { /* 不是 JSON */ }
+  // 令牌权限不够（setup-token 只有 user:inference）：记住，这个令牌以后不再问
+  if (r.status === 403 && /scope/i.test(`${j?.error?.details?.error_code ?? ''} ${j?.error?.message ?? text}`)) {
+    save(id, { ...(before ?? { kind: 'claude', at: 0, src: 'poll' }), kind: 'claude', pollNo: fingerprint(token) })
+    return { ok: false, status: 403, why: NO_SCOPE, noScope: true }
+  }
   if (!r.ok || !j || typeof j !== 'object') return { ok: false, status: r.status, why: `${r.status} ${String(j?.error?.message ?? text).slice(0, 120)}` }
   const win = (x: any): Win | undefined => {
     if (!x || x.utilization === undefined || x.utilization === null) return undefined
@@ -76,7 +96,7 @@ export async function readClaude(id: string, token: string): Promise<{ ok: true 
   const five = win(j.five_hour), week = win(j.seven_day)
   if (!five && !week) return { ok: false, status: r.status, why: '接口回了，但里面没有用量（这个账号可能不是订阅账号）' }
   const old = quotaOf(id)
-  save(id, { kind: 'claude', five: five ?? old?.five, week: week ?? old?.week, at: Date.now(), src: 'poll', limited: (five?.used ?? 0) >= 100 || (week?.used ?? 0) >= 100 })
+  save(id, { kind: 'claude', five: five ?? old?.five, week: week ?? old?.week, at: Date.now(), src: 'poll', pollOk: Date.now(), limited: (five?.used ?? 0) >= 100 || (week?.used ?? 0) >= 100 })
   return { ok: true }
 }
 

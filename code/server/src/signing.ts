@@ -32,6 +32,7 @@ need_jdk() {
     rm -rf "$T/jdk"; mv "$T/jdk.new" "$T/jdk"; rm -f "$T/jdk.tgz"; rm -rf "$T/jdk/jmods" "$T/jdk/lib/src.zip" # 签名用不着，省 100 来 MB
   fi
   JBIN="$T/jdk/bin"
+  chmod -R a+rX "$T" 2>/dev/null || true # 缓存里只有工具、没有密钥：谁都能读（umask 077 下准备的，不然换个用户跑就用不了）
 }
 need_jarsigner() { need_jdk; JARSIGNER="$JBIN/jarsigner"; }
 need_apksigner() {
@@ -50,8 +51,14 @@ PY
     [ -s "$T/apksigner.jar" ] || { echo "build-tools 里没找到 apksigner.jar"; exit 3; }
   fi
   APKSIGNER="$JBIN/java -jar $T/apksigner.jar"
+  chmod -R a+rX "$T" 2>/dev/null || true
 }`
 }
+
+/** 签名会重写文件：签名脚本经 Agent 以 root 跑、又是 umask 077，签好的包会变成 root:root 0600，Opero 服务用户读不了（存安装包 EACCES，安卓员工 2026-11-28 报的）。
+ *  脚本里先 keep_owner 文件 记下属主和权限，签完 restore_owner 文件 [照着哪个] 改回去（不是 root 跑的改不了属主，就只改权限） */
+const OWNER_FNS = `keep_owner() { OWN=$(stat -c '%u:%g' "$1" 2>/dev/null || stat -f '%u:%g' "$1"); MODE=$(stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"); }
+restore_owner() { [ -n "$OWN" ] && chown "$OWN" "$1" 2>/dev/null || true; [ -n "$MODE" ] && chmod "$MODE" "$1" 2>/dev/null || true; }`
 
 // ---------- 签名：apk 用 apksigner，aab 用 jarsigner；证书在保险箱里（凭证「签名证书」），密码只经环境变量 ----------
 /** 签名证书凭证的值（JSON）。type 不写 = 安卓（以前存的都是安卓）：
@@ -80,8 +87,10 @@ umask 077
 printf %s "$OPERO_KS_B64" | base64 -d > ${ks}
 trap 'rm -f ${ks}' EXIT
 ${toolsPrelude(signCache(sv))}
+${OWNER_FNS}
 n=0
 for f in $(find ${q(out)} -type f \\( -name '*.apk' -o -name '*.aab' \\)); do
+  keep_owner "$f"
   case "$f" in
     *.apk) need_apksigner
            $APKSIGNER sign --ks ${ks} --ks-pass env:KS_PASS --ks-key-alias "$KS_ALIAS" --key-pass env:KEY_PASS "$f"
@@ -89,6 +98,7 @@ for f in $(find ${q(out)} -type f \\( -name '*.apk' -o -name '*.aab' \\)); do
     *.aab) need_jarsigner
            "$JARSIGNER" -keystore ${ks} -storepass:env KS_PASS -keypass:env KEY_PASS -digestalg SHA-256 "$f" "$KS_ALIAS" >/dev/null ;;
   esac
+  restore_owner "$f"
   n=$((n+1))
 done
 echo "签了 $n 个"`
@@ -114,6 +124,8 @@ umask 077
 printf %s "$OPERO_KS_B64" | base64 -d > ${ks}
 trap 'rm -f ${ks}' EXIT
 ${toolsPrelude(signCache(sv))}
+${OWNER_FNS}
+keep_owner ${q(file)}
 case ${q(file)} in
   *.apk|*.APK) need_apksigner
          $APKSIGNER sign --ks ${ks} --ks-pass env:KS_PASS --ks-key-alias "$KS_ALIAS" --key-pass env:KEY_PASS --out ${q(out)} ${q(file)}
@@ -122,6 +134,7 @@ case ${q(file)} in
      cp ${q(file)} ${q(out)}
      "$JARSIGNER" -keystore ${ks} -storepass:env KS_PASS -keypass:env KEY_PASS -digestalg SHA-256 ${q(out)} "$KS_ALIAS" >/dev/null && echo signed ;;
 esac
+restore_owner ${q(out)} # 签好的那个照原来那个的属主和权限
 echo "签好了：${out}"`
   const r = await execOnEnv(sv, script, env, 10 * 60_000)
   audit({ via: '员工', action: 'sign', target: `${c.name} · ${file}`, level: '写', result: r.code === 0 ? '成功' : '失败', how: '密码经环境变量，员工拿不到' })

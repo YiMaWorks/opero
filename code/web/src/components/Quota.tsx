@@ -68,6 +68,7 @@ function Bar({ label, w }: { label: string; w?: Win }) {
 
 function Row({ a }: { a: Acc }) {
   const q = a.quota
+  const [open, setOpen] = useState(false)
   const limited = a.limitedUntil > Date.now()
   return (
     <div className={'qt-acc' + (limited ? ' limited' : '')}>
@@ -79,7 +80,9 @@ function Row({ a }: { a: Acc }) {
       {limited ? <div className="qt-limit">{`到上限了 · ${at(a.limitedUntil)} 恢复`}</div>
         : !q || (!q.five && !q.week) ? <div className="qt-api">{q?.err ? `没读到用量：${q.err}` : a.kind === 'claude' ? '还没数据：点右上角刷新查一次' : '还没数据：正在问…'}</div>
         : <><Bar label="5 小时" w={q.five} /><Bar label="本周" w={q.week} /></>}
-      {a.sub && q?.at ? <div className="qt-at">{`${ago(q.at)}更新`}{q.err && (q.five || q.week) ? <span className="qt-err">{` · 刷新没成功（显示的是上次的数）：${q.err}`}</span> : null}</div> : null}
+      {a.sub && q?.at ? <div className="qt-at">{`${ago(q.at)}更新`}{q.err && (q.five || q.week) ? ' · 刷新没成功，显示的是上次的数' : null}{!q.err && a.kind === 'claude' && Date.now() - q.at > 30 * 60_000 ? <span>{' · 点右上角刷新更新'}</span> : null}</div> : null}
+      {/* 原因单独一行，最多两行，点了展开全文（长的报错不再糊满一屏） */}
+      {a.sub && q?.err && (q.five || q.week) ? <button type="button" className={'qt-errline' + (open ? ' open' : '')} title={q.err} onClick={(e) => { e.stopPropagation(); setOpen(!open) }}>{q.err}</button> : null}
     </div>
   )
 }
