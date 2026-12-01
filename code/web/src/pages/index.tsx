@@ -8,6 +8,7 @@ import {
   ServerAddPage, ServerPage, ServersPage, TriggerEditPage, TriggersPage, ChannelsPage, InboxPage, KnowledgePage, FlowsPage,
 } from './apps'
 import { ChatInfoPage } from '../components/ChatInfo'
+import { EmpPermsPage } from '../components/EmpPerms'
 import { AboutPage, CustomizePage, HabitsPage, MePage, SecurityPage, SettingsPage, SystemSettingsPage, UsagePage } from './me'
 import { MeEditPage } from './meEdit'
 import { DiffPage, PlaceholderPage, QueryResultPage } from './panels'
@@ -102,6 +103,7 @@ export function PageView({ route, nav }: { route: Route; nav: Nav }) {
     case 'about': return <AboutPage {...p} />
     case 'habits': return <HabitsPage {...p} />
     case 'chatSettings': return <ChatSettingsPage {...p} />
+    case 'empPerms': return <EmpPermsPage {...p} />
     case 'channels': return <ChannelsPage {...p} />
     case 'inbox': return <InboxPage {...p} />
     case 'knowledge': return <KnowledgePage {...p} />

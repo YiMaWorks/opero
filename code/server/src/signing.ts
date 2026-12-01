@@ -14,7 +14,7 @@ export const signCache = (sv: Server) => (sv.id === 'local' ? path.join(cfg.data
 const JDK_URLS = ['https://repo.huaweicloud.com/openjdk/21/openjdk-21_linux-x64_bin.tar.gz', 'https://download.java.net/java/GA/jdk21.0.2/f2283984656d49e1b2d3f0ab4cd5b1d2/13/GPL/openjdk-21.0.2_linux-x64_bin.tar.gz']
 const BT_URLS = ['https://mirrors.cloud.tencent.com/AndroidSDK/build-tools_r35_linux.zip', 'https://dl.google.com/android/repository/build-tools_r35_linux.zip']
 /** 签名要的工具：这台有 apksigner / jarsigner 就用；没有就准备一份到缓存目录（JDK 21 + build-tools 里的 apksigner.jar），只下一次，
- *  国内先走镜像（华为云 JDK、腾讯 build-tools）。自己部署 Opero 的人大多没装 Android SDK，不能让人手动装（安卓员工 2026-11-28 报的）。
+ *  国内先走镜像（华为云 JDK、腾讯 build-tools）。自己部署 Opero 的人大多没装 Android SDK，不能让人手动装。
  *  用法：脚本里先放这一段，再 need_apksigner / need_jarsigner，之后用 $APKSIGNER / $JARSIGNER */
 export function toolsPrelude(cache: string): string {
   return `T=${q(cache)}
@@ -55,7 +55,7 @@ PY
 }`
 }
 
-/** 签名会重写文件：签名脚本经 Agent 以 root 跑、又是 umask 077，签好的包会变成 root:root 0600，Opero 服务用户读不了（存安装包 EACCES，安卓员工 2026-11-28 报的）。
+/** 签名会重写文件：签名脚本经 Agent 以 root 跑、又是 umask 077，签好的包会变成 root:root 0600，Opero 服务用户读不了（存安装包 EACCES）。
  *  脚本里先 keep_owner 文件 记下属主和权限，签完 restore_owner 文件 [照着哪个] 改回去（不是 root 跑的改不了属主，就只改权限） */
 const OWNER_FNS = `keep_owner() { OWN=$(stat -c '%u:%g' "$1" 2>/dev/null || stat -f '%u:%g' "$1"); MODE=$(stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"); }
 restore_owner() { [ -n "$OWN" ] && chown "$OWN" "$1" 2>/dev/null || true; [ -n "$MODE" ] && chmod "$MODE" "$1" 2>/dev/null || true; }`

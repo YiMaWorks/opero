@@ -6,7 +6,7 @@ import { badgeOf, empName, useStore } from '../store'
 import { Avatar } from './Avatar'
 import { Wordmark } from './brand'
 import { IconBellOff, IconChevron, IconPalette, IconPlus, IconSearch } from './icons'
-import { EmpName } from './EmpName'
+import { projColor } from '../projColor'
 
 interface Props {
   sessions: Session[]
@@ -85,6 +85,7 @@ function Item({ s, mobile, active, onOpen, onMenu, onPin }: {
   s: Session; mobile: boolean; active: boolean; onOpen: (id: string) => void; onMenu: (id: string, x: number, y: number) => void; onPin: (id: string) => void
 }) {
   const e = useStore((st) => st.employees.find((x) => x.id === s.employee))
+  const workspaces = useStore((st) => st.workspaces)
   const press = useRef<number | null>(null)
   const long = useRef(false)
 
@@ -100,6 +101,9 @@ function Item({ s, mobile, active, onOpen, onMenu, onPin }: {
 
   if (!e) return null
   const badge = badgeOf(s, e)
+  // 右边的项目标签：项目名 + 项目颜色
+  const w = workspaces.find((x) => x.id === e.workspace)
+  const proj = w ? { name: w.name, color: projColor(w.id, workspaces) } : undefined
   return (
     <div role="button" tabIndex={0}
       className={'sitem' + (s.pinned ? ' pinned' : '') + (active ? ' active' : '')}
@@ -117,9 +121,13 @@ function Item({ s, mobile, active, onOpen, onMenu, onPin }: {
         {s.working && <i className="s-dot run" />}
       </span>
       <span className="sitem-main">
+        {/* 上面一行：左边名字 + 职位（最多 6 个汉字 / 12 个英文），右边项目（项目自己的颜色）+ 时间 */}
         <span className="sitem-top">
-          <b><EmpName e={e} /></b>
-          <time>{s.time}</time>
+          <span className="sitem-name"><b data-no-i18n="">{e.name}</b>{e.role && <span className="role-tag" data-no-i18n="" title={e.role}>{e.role}</span>}</span>
+          <span className="sitem-right">
+            {proj && <span className="proj-tag" data-no-i18n="" title={`项目：${proj.name}`} style={{ ['--pc' as string]: proj.color }}>{proj.name}</span>}
+            <time>{s.time}</time>
+          </span>
         </span>
         <span className="sitem-bottom">
           <span className={'sitem-last' + (s.working ? ' run' : '')}>

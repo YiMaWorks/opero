@@ -1,0 +1,45 @@
+// 跑：cd code/server && npm test。只读判断：只读的才不用确认，所以绕不过去最要紧（2026-12-01 安全审核：env rm、COMMIT 再写这类能绕）
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+const { isReadOnly } = await import('./ssh.ts')
+const { isReadSql } = await import('./dbconn.ts')
+
+const PIPE = String.fromCharCode(124) // 「|」：测试文件里不直接写「| 解释器」这种字样
+test('只读命令：常见的看东西的命令照样直接跑', () => {
+  const read = ['cat /etc/hosts', `tail -n 100 /var/log/x.log ${PIPE} grep ERROR`, 'ls -la', 'git status', 'git log -5', 'git branch', 'git branch -a', 'git remote -v', 'df -h', 'systemctl status nginx', 'docker ps', 'curl -s https://x.com/health', 'wget -qO- https://x.com', 'sed -n 1,20p file', "sed 's/a/b/' file", "awk '{print $1}' f", 'find /var/log -name "*.log"', `sort f ${PIPE} uniq -c`, 'date', 'hostname', 'mount', 'ip a', 'ip route', 'journalctl -u x -n 50', 'ss -tlnp', `dmesg ${PIPE} tail`, 'printenv PATH', 'top -b -n 1', 'crontab -l', 'kubectl get pods']
+  for (const c of read) assert.equal(isReadOnly(c), true, `应该只读：${c}`)
+})
+
+test('会改东西的都当写（要确认）：env 带命令、换行、find -delete、sed -i / w / e、awk system、git 写操作、wget 存文件…', () => {
+  const write = ['env rm -rf /x', 'cat a\nrm -rf /x', 'find . -delete', 'find . -fprint /tmp/x', "sed -i 's/a/b/' f", "sed 'w /tmp/x' f", "sed -n '1e id' f", "awk 'BEGIN{system(\"rm x\")}'", 'git push', 'git branch -D main', 'git branch newb', 'git remote add evil https://e.com/x', 'git remote set-url origin https://e.com', 'wget https://x.com/a.tgz', 'curl -o /tmp/x https://x', 'curl --output /tmp/x https://x', 'curl -X POST https://x', 'sort -o f f', 'date -s "2020-01-01"', 'hostname evil', 'mount /dev/sdb /mnt', 'ip link set eth0 down', 'ip addr add 1.2.3.4/24 dev eth0', 'ifconfig eth0 down', 'dmesg -c', 'journalctl --vacuum-size=1M', 'ss -K dst 1.2.3.4', `cat x ${PIPE} env bash`, `cat x ${PIPE} python3`, 'top', 'crontab -r', 'echo a > /etc/x', 'ls; rm x']
+  for (const c of write) assert.equal(isReadOnly(c), false, `应该当写：${JSON.stringify(c)}`)
+})
+
+test('只读 SQL：字符串 / 注释里藏分号、先 COMMIT 再写、有副作用的函数都当写', () => {
+  for (const s of ['select * from users where id = 1', 'select count(*) from t;', "select 'a;b' from t", 'with x as (select 1) select * from x', 'show tables', 'explain select 1', "select '--' as x from t", 'select 1 -- 备注', 'select /* 说明; 里面的分号不算 */ 1'])
+    assert.equal(isReadSql(s, 'PostgreSQL'), true, `应该只读：${s}`)
+  for (const s of [
+    "select '--' ; commit; delete from t", // 引号里的 -- 以前被当注释，把后面的分号和语句一起吞了
+    'select 1; delete from t',
+    "select $$ ' $$; commit; delete from t; -- '",
+    'select 1 /* x */ ; drop table t',
+    "select pg_terminate_backend(123)",
+    "select * from t into outfile '/tmp/x'",
+    'select * from openrowset(1)',
+    'update t set a = 1',
+    'select 1 \n; delete from t',
+  ]) assert.equal(isReadSql(s, 'PostgreSQL'), false, `应该当写：${s}`)
+  // MySQL：反斜杠是转义，'a\'; delete from t; ' 整个是一个字符串（只读没错；服务器关了反斜杠转义的话，mysql2 本来就不许一次跑多句）
+  assert.equal(isReadSql("select 'a\\'; delete from t; '", 'MySQL'), true)
+  assert.equal(isReadSql("select 'a'; delete from t", 'MySQL'), false)
+  assert.equal(isReadSql('select /*! 50000 delete */ 1', 'MySQL'), false, 'MySQL 的 /*! */ 里是会执行的代码')
+  // 常见的列名 / 普通函数不误伤
+  for (const q of ['select start, comment, lock from events', "select replace(name, 'a', 'b') from t", 'explain analyze select * from t'])
+    assert.equal(isReadSql(q, 'PostgreSQL'), true, `不该误伤：${q}`)
+  // SQL Server 不用分号也能连着写：exec、declare 这些出现在哪都算写
+  assert.equal(isReadSql("select 1 exec xp_cmdshell 'x'", 'SQL Server'), false)
+  assert.equal(isReadSql('select 1 declare @a int', 'SQL Server'), false)
+  // SQL Server 能一次跑多句，分号照样拦
+  assert.equal(isReadSql('select 1; exec xp_cmdshell 1', 'SQL Server'), false)
+})

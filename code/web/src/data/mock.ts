@@ -181,12 +181,12 @@ export const seedIssues: Issue[] = [
 ]
 
 export const seedServers: Server[] = [
-  { id: 'aws-dev', name: 'dev-1', ip: '203.0.113.10', env: '开发', os: 'Ubuntu 24.04 · 4 核 16G', agent: '2.0.1', online: true, cpu: 34, mem: 82, disk: 61,
+  { id: 'srv-dev', name: 'dev-1', ip: '203.0.113.10', env: '开发', os: 'Ubuntu 24.04 · 4 核 16G', agent: '2.0.1', online: true, cpu: 34, mem: 82, disk: 61,
     services: [{ name: 'opero-agent', status: '运行中' }, { name: 'docker', status: '运行中' }, { name: 'nginx', status: '运行中' }],
     logs: ['09:52 agent 心跳正常', '09:41 日志扫描：shop-api 新异常 SIGN_ERR', '08:30 运维清理旧日志 3.2 GB'] },
-  { id: 'aws-uat', name: 'uat-1', ip: '203.0.113.20', env: '测试', os: 'Ubuntu 24.04 · 2 核 8G', agent: '2.0.1', online: true, cpu: 12, mem: 45, disk: 40,
+  { id: 'srv-uat', name: 'uat-1', ip: '203.0.113.20', env: '测试', os: 'Ubuntu 24.04 · 2 核 8G', agent: '2.0.1', online: true, cpu: 12, mem: 45, disk: 40,
     services: [{ name: 'opero-agent', status: '运行中' }, { name: 'shop-admin', status: '运行中' }], logs: ['09:12 部署 shop-admin v2.3.0'] },
-  { id: 'aws-prod', name: 'prod-1', ip: '203.0.113.30', env: '生产', os: 'Ubuntu 22.04 · 8 核 32G', agent: '2.0.0', online: true, cpu: 41, mem: 63, disk: 55,
+  { id: 'srv-prod', name: 'prod-1', ip: '203.0.113.30', env: '生产', os: 'Ubuntu 22.04 · 8 核 32G', agent: '2.0.0', online: true, cpu: 41, mem: 63, disk: 55,
     services: [{ name: 'opero-agent', status: '运行中' }, { name: 'shop-api', status: '运行中' }, { name: 'shop-h5', status: '运行中' }], logs: ['09:40 shop-api 换商户密钥'] },
   { id: 'ops', name: 'ops-1', ip: '198.51.100.40', env: '生产', os: 'Ubuntu 24.04 · 4 核 8G', agent: '2.0.1', online: true, cpu: 8, mem: 51, disk: 72,
     services: [{ name: 'opero-agent', status: '运行中' }, { name: 'nginx', status: '运行中' }, { name: 'opero', status: '运行中' }], logs: ['09:38 部署 opero web 0.1.0'] },

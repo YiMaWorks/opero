@@ -1,9 +1,9 @@
 // 员工的权限：所有员工都能知道 Opero 里有哪些权限（凭证、能改解析的域名、自己的审核方式），但只是知道、不是给；
 // 要用哪个就申请（request_permission）：聊天里出一张卡片，主人点「同意」就给上、Opero 告诉员工，主人不用进员工资料去勾。
-// 2026-11-28 主人定的。卡片不过期（一直留着，红点按真实状态算），「只有主人本人能用」的凭证同意时要验证本人。
+// 卡片不过期（一直留着，红点按真实状态算），「只有主人本人能用」的凭证同意时要验证本人。
 import { all, db, get, put, uid } from './db.ts'
 import { emit } from './bus.ts'
-import { audit, empSays, patchSession, sessionFor, syncWaiting } from './chat.ts'
+import { audit, empSays, patchMsg, patchSession, sessionFor, syncWaiting } from './chat.ts'
 import * as runner from './runner.ts'
 import type { Card, Credential, Employee } from './types.ts'
 import type { Domain } from './dns.ts'
@@ -92,4 +92,35 @@ export function decide(card: Card, yes: boolean, verified: boolean): string {
   patchSession(s.id, {})
   syncWaiting(s.id)
   return `已给「${emp.name}」，它已经知道了（员工资料里随时能收回）`
+}
+
+/** 主人在「权限」里直接开 / 关（聊天信息 → 权限）：给上或收回一个凭证 / 域名。
+ *  只有本人能用的凭证要打开：改成员工可用（调用方先验证本人）。这件事有没点的申请卡片：卡片标完成、告诉员工接着做。 */
+export function setPerm(emp: Employee, kind: PermKind, id: string, on: boolean): { emp: Employee; told: boolean } {
+  const x = kind === 'credential' ? get<Credential>('credentials', id) : get<Domain>('domains', id)
+  if (!x) throw new Error('这个已经没了')
+  const name = kind === 'credential' ? (x as Credential).name : (x as Domain).domain
+  if (kind === 'credential' && on && !(x as Credential).aiAllowed) { const c2 = { ...(x as Credential), aiAllowed: true }; put('credentials', c2); emit({ t: 'put', coll: 'credentials', item: c2 }) }
+  const key = kind === 'credential' ? 'creds' : 'dns'
+  const list = new Set(emp[key] ?? [])
+  if (on) list.add(id); else list.delete(id)
+  const e2 = { ...emp, [key]: [...list] }
+  put('employees', e2); emit({ t: 'put', coll: 'employees', item: e2 })
+  audit({ via: '—', action: on ? 'perm.grant' : 'perm.revoke', target: `${emp.name} · ${label(kind)}「${name}」`, level: '写', result: '成功', how: '本人在「权限」里' + (on ? '打开' : '关掉') })
+  // 有在等的申请：标完成；给了就告诉员工（它在等这个）
+  const sid = sessionFor(emp.id).id
+  const rows = db.prepare(`SELECT id, data FROM messages WHERE sid = ? AND data LIKE '%"perm":%' AND data LIKE '%"state":"open"%'`).all(sid) as { id: string; data: string }[]
+  let told = false
+  for (const r of rows) {
+    const card = JSON.parse(r.data).card as Card
+    const p = card?.data?.perm as { kind: PermKind; id: string } | undefined
+    if (!p || p.kind !== kind || p.id !== id) continue
+    patchMsg(r.id, { card: { ...card, state: 'done', result: on ? '已在「权限」里给了' : '在「权限」里关了，没给' } })
+    if (!told) {
+      runner.send(emp.id, on ? `主人同意了你申请的${label(kind)}「${name}」，现在可以用了，接着做。` : `主人没同意你申请的${label(kind)}「${name}」。换个办法，或者跟主人说清楚为什么需要。`)
+      told = true
+    }
+  }
+  if (rows.length) syncWaiting(sid)
+  return { emp: e2, told }
 }

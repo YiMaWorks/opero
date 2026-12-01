@@ -81,7 +81,7 @@ Expected: `active` and `{"ok":true,"version":"…"}`. If not, run `journalctl -u
 
 Tell the user to open the address and:
 
-1. Create the owner account (first visit only).
+1. Create the owner account (first visit only). **Use the link printed at the end of the install** (it carries a one-time `?setup=` code, so nobody else can claim the server before you). Lost it? Run `sudo opero setup-link` on the server. Opening it on the server itself (localhost) needs no code.
 2. In the setup wizard step "接 AI 执行器" (connect an AI executor), everything is a button:
    1. **一键安装 Claude Code** (install): Opero installs it on the server for the AI user (1–3 minutes, progress shown).
    2. **开始登录** (log in): click "打开登录页", sign in to the Claude account in the browser, click **Authorize**, copy the code shown, paste it back and click "提交". Opero verifies it and stores the token encrypted. (Or choose "API Key" and paste a key from console.anthropic.com.)

@@ -1,5 +1,6 @@
 // Opero 后台入口：一个 HTTP 服务，/api/* 是接口，其它路径给网页（code/web/dist）。
 // 网页是同一份打包：这里在 index.html 里注入 window.OPERO_MODE='instance'，网页就走真的接口（官网和 /demo 没有这句，用假数据）。
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -14,6 +15,7 @@ import { ensureLocal, startHealthLoop } from './ssh.ts'
 import { startTriggerLoop } from './triggers.ts'
 import { startLocalProxy } from './tunnel.ts'
 import * as egress from './egress.ts'
+import { setupLink } from './setuptoken.ts'
 import { instanceHtml } from './sitehtml.ts'
 import * as agentUpgrade from './agentupgrade.ts'
 import * as inbox from './inbox.ts'
@@ -141,7 +143,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     if (!res.headersSent && !res.writableEnded && !p.startsWith('/api/events')) json(res, 200, out)
   } catch (e) {
     if (e instanceof HttpError) json(res, e.status, { message: e.message, code: e.code })
-    else { console.error(req.method, p, e); json(res, 500, { message: `出错了：${(e as Error).message}`, code: 'INTERNAL' }) }
+    else {
+      // 意外的错：原文（可能有路径、SQL、内部细节）只给登录了的主人 / App / Agent；别人只给一个编号，原文在服务器日志里按编号查
+      const ref = crypto.randomBytes(4).toString('hex')
+      console.error(`[${ref}]`, req.method, p, e)
+      const inside = !!(c.sess || c.device || c.agent)
+      json(res, 500, { message: inside ? `出错了：${(e as Error).message}` : `出错了（编号 ${ref}，服务器日志里能查到）`, code: 'INTERNAL', ref })
+    }
   }
 }
 
@@ -163,6 +171,8 @@ server.keepAliveTimeout = 65_000
 server.listen(cfg.port, cfg.host, () => {
   console.log(`Opero ${cfg.version} 在 http://${cfg.host}:${cfg.port}（数据 ${cfg.data} · 工作目录 ${cfg.work} · AI 用户 ${cfg.aiUser || '（和 Opero 同一个用户）'}）`)
   if (!cfg.aiUser) console.warn('注意：没设 OPERO_AI_USER，AI 执行器和 Opero 是同一个系统用户，理论上能读到保险箱文件。正式用请用安装脚本装（会建 opero-ai 用户）。')
+  // 还没设主人：日志里给带一次性口令的设置链接（安装脚本结尾、opero setup-link 也会给）
+  if (!auth.owner()) console.log(`还没有主人：打开 ${setupLink()} 设主人账号（链接只能用一次）`)
   startHealthLoop()
   inbox.start()
   startLocalProxy()

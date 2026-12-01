@@ -317,8 +317,10 @@ export default function App() {
   const top = stack[stack.length - 1]
   const routeOf = (r: Route): Route => (r.page === 'me' ? { ...r, params: { ...r.params, onReplaySplash: () => setSplash(true) } } : r)
 
+  // 聊天也包一层兜底：聊天里哪里渲染出错，只这一块显示「这个会话显示出错了」+ 再试一次，别整页白（出错会自动记进问题清单）
   const chatEl = session && (
-    <Chat key={session.id} session={session} mobile={mobile}
+    <ErrorBoundary key={session.id} title="这个会话显示出错了">
+    <Chat session={session} mobile={mobile}
       onBack={() => { setCurrent(null); setPanel(null) }}
       onCardAction={onCardAction(session.id)}
       onMenu={(m) => {
@@ -329,6 +331,7 @@ export default function App() {
       onSearch={() => setSearch(true)}
       onSettings={() => setPanel([{ page: 'chatSettings', params: { id: session.employee } }])}
       onMore={() => setPanel([{ page: 'chatInfo', params: { sid: session.id, onSearch: () => setSearch(true) } }])} />
+    </ErrorBoundary>
   )
   const listEl = (
     <SessionList sessions={sessions} current={current} mobile={mobile} onOpen={openSession}

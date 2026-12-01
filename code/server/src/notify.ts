@@ -126,12 +126,14 @@ export async function send(n: Notifier, m: Msg): Promise<void> {
       if (!n.smtpHost || !n.to) throw new Error('邮件渠道要填 SMTP 服务器和收件人')
       const port = n.smtpPort || 465
       const t = nodemailer.createTransport({ host: n.smtpHost, port, secure: port === 465, auth: { user: n.smtpUser || c.user || '', pass: secret }, connectionTimeout: 15_000, proxy: egress.proxyFor(n.smtpHost) } as SMTPTransport.Options) // proxy：nodemailer 认 http 代理（类型里没写）
+      // 和 IMAP 一样：连接对象是 EventEmitter，异步出的 error 没人接会打死进程（发信的错误本来走 sendMail 的返回，这里兜底）
+      t.on('error', (e: unknown) => console.warn(`提醒渠道「${n.name}」SMTP 出错（已接住）：${(e as Error)?.message ?? e}`))
       try {
         await t.sendMail({ from: n.smtpUser || c.user, to: n.to, subject: head, text: `${m.body}${m.link ? `\n\n${m.link}` : ''}` })
       } catch (e) {
         if (egress.netErr(e)) egress.noteFail(n.smtpHost, port, `提醒渠道「${n.name}」`, e)
         throw Object.assign(new Error(egress.hint(n.smtpHost, e)), { retry: /ETIMEDOUT|ECONNRESET|ECONNREFUSED|421|451/.test((e as Error).message) })
-      }
+      } finally { t.close() }
       return
     }
   }

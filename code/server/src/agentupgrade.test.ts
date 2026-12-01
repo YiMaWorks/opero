@@ -13,7 +13,7 @@ after(() => fs.rmSync(process.env.OPERO_DATA!, { recursive: true, force: true })
 
 const calls: string[] = []
 const fakeExec = (async (id: string, cmd: string) => { calls.push(`${id}: ${cmd}`); return { code: 0, out: 'STARTED' } }) as any
-const sv = (o: any = {}) => ({ id: 's1', name: 'aws-uat', env: '测试', via: 'agent', online: true, lastSeen: Date.now(), agentVersion: '0.25.6', ...o })
+const sv = (o: any = {}) => ({ id: 's1', name: 'uat-1', env: '测试', via: 'agent', online: true, lastSeen: Date.now(), agentVersion: '0.25.6', ...o })
 const now = Date.now()
 
 test('旧了、在线、空闲：开始升级（和手动点一样的命令），记 running', async () => {

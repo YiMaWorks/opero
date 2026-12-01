@@ -1,6 +1,6 @@
 # native-ui：以前写的原生界面（不参与编译）
 
-2026-11-28 主人定：App 的界面直接用网页的手机版（见 `../README.md`）。这里是之前写的原生（Jetpack Compose）会话列表、聊天、卡片、发布卡片、看大图、常用语、底部五个页签和它们的数据层（`data/Live.kt` 实时数据、`data/Models.kt` 数据结构）。
+App 的界面直接用网页的手机版（见 `../README.md`）。这里是之前写的原生（Jetpack Compose）会话列表、聊天、卡片、发布卡片、看大图、常用语、底部五个页签和它们的数据层（`data/Live.kt` 实时数据、`data/Models.kt` 数据结构）。
 
 - **没编通过过**：最后一次试编（云效第 12 次，android 0.4.2）报了 `Live.setPhrases` 和属性 setter 重名（已改成 `savePhrases`），后面可能还有别的错误。
 - **不在 `app/src/main/java` 里**，所以不参与编译，也不会因为它编不过。

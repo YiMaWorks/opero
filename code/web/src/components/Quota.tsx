@@ -95,7 +95,7 @@ export function useLowestLeft(): number | undefined {
 }
 
 /** compact：左边栏最下面那一小块（最多 3 个账号，按剩得少的排前面），点了去「用量和成本」 */
-/** 系统支持的订阅（2026-11-28 主人定的：这里只看订阅用量，API Key 不放进来；没接入的照样列一行「未接入」） */
+/** 系统支持的订阅（这里只看订阅用量，API Key 不放进来；没接入的照样列一行「未接入」） */
 const SUBS: { kind: Acc['kind']; label: string }[] = [
   { kind: 'claude', label: 'Claude Code · Claude 订阅' },
   { kind: 'codex', label: 'Codex · ChatGPT 订阅' },

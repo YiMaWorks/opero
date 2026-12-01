@@ -353,6 +353,7 @@ case "\${1:-}" in
   stop) systemctl stop opero ;;
   start) systemctl start opero ;;
   reset-password) run reset-password ;;
+  setup-link) run setup-link ;;
   fingerprint) run fingerprint ;;
   info) run info ;;
   update) shift; [ "\$(id -u)" = 0 ] || { echo "要 root：sudo opero update"; exit 1; }
@@ -361,7 +362,7 @@ case "\${1:-}" in
     git -C $SRC remote set-url origin "\$R" && git -C $SRC fetch --quiet --depth 1 origin "\$B" && git -C $SRC reset --quiet --hard FETCH_HEAD || exit 1
     exec bash $SRC/code/server/scripts/install.sh --update "\$@" ;;
   ai) shift; sudo -u opero-ai -H bash -l "\$@" ;;
-  *) echo "用法：opero status | logs | restart | start | stop | info | reset-password | fingerprint | update | ai（切到 AI 用户的 shell，登录 claude / codex）" ;;
+  *) echo "用法：opero status | logs | restart | start | stop | info | reset-password | setup-link | fingerprint | update | ai（切到 AI 用户的 shell，登录 claude / codex）" ;;
 esac
 EOF
 chmod 755 /usr/local/bin/opero
@@ -390,11 +391,15 @@ IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 if [ $UPDATE = 1 ]; then
   say "升级好了：$(cat $APP/code/server/package.json | grep '"version"' | head -1 | tr -d ' ",' | cut -d: -f2)"
 else
+  # 第一次设主人要一次性口令（不然刚装好时谁先打开谁就成了主人）：拿带口令的链接，把里面的「<服务器IP>」换成真的
+  LINK=$(/usr/local/bin/opero setup-link 2>/dev/null | tail -1)
+  LINK=${LINK//<服务器IP>/${IP:-服务器IP}}
+  case "$LINK" in http*) ;; *) LINK="http://${IP:-服务器IP}:${PORT_NOW}（设主人时要口令：sudo opero setup-link）" ;; esac
   cat <<EOF
 
   Opero 装好了 🎉
   下一步（都在网页上点，不用再敲命令）：
-    1. 打开 http://${IP:-服务器IP}:${PORT_NOW}，设主人账号
+    1. 打开 $LINK 设主人账号（链接只能用一次；丢了就 sudo opero setup-link 再拿）
     2. 开机向导「接 AI 执行器」：点「一键安装 Claude Code」→ 点「开始登录」→ 浏览器里授权 → 贴回授权码
     3. 建员工，开始聊
 

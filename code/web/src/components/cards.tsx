@@ -113,7 +113,7 @@ function DigestCard({ card, onAction }: { card: Card; onAction: OnAction }) {
 
 const usd = (n: number) => (n >= 10 ? `$${n.toFixed(1)}` : n >= 0.01 ? `$${n.toFixed(2)}` : n > 0 ? '<$0.01' : '$0')
 
-/** 一轮做完的小结：一行小字跟在员工最后一句话下面（和 KidLock 一样），不单独占一条消息。
+/** 一轮做完的小结：一行小字跟在员工最后一句话下面，不单独占一条消息。
  *  ✓ 本次完成 · 已推送 abc1234 · 3 个文件 +12 −4 · 本次 $0.42 / 会话 $3.10（订阅额度） · 发布这次改动 · 撤销 */
 export function RunFoot({ card, onAction }: { card: Card; onAction: OnAction }) {
   const d = card.data

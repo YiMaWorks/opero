@@ -210,6 +210,8 @@ export interface Trigger {
   last: string
   prompt?: string
   hookToken?: string
+  /** Webhook 要签名：密钥在保险箱（hook-<触发器 id>），调用方要带 GitHub 的 X-Hub-Signature-256、GitLab 的 X-Gitlab-Token 或 X-Opero-Signature */
+  hookSigned?: boolean
   lastTs?: number
 }
 
@@ -326,7 +328,9 @@ export interface Issue {
   note?: string
 }
 
-export interface Device { id: string; name: string; platform: string; appVersion?: string; tokenHash: string; enabled: boolean; paired: number; seen?: number }
+export interface Device { id: string; name: string; platform: string; appVersion?: string; tokenHash: string; enabled: boolean; paired: number; seen?: number
+  /** App 自动更新：这台跟哪一格（测试 / 正式），第一次检查更新时按它装的包认（/api/app/update） */
+  channel?: 'test' | 'prod' }
 
 export interface Owner { email: string; name: string; salt: string; hash: string }
 

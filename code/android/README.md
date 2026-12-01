@@ -2,14 +2,17 @@
 
 **界面用网页的手机版**（`code/web`）：和网页一模一样，网页更新了 App 里马上就有，不用重新发 App。原生只做网页做不了的事：登录、常驻推送、指纹、下载 / 分享、语音、选文件、App 内更新。设计和 JS 桥见 `docs/规范/App外壳.md`，接口见 `docs/api/`。
 
-> 2026-11-28 主人定：网页的手机版效果好，App 直接用它，不再两套界面各写一遍。以前写的原生会话列表 / 聊天（0.4.x，没编通过）挪到了 `native-ui/`，不参与编译；以后觉得哪一页手感不够，再把那一页拿回来换成原生（见 `native-ui/README.md`）。
+> **自己打包**（Opero 不发官方 App，每套 Opero 打自己的）：只改 `gradle.properties` 的 `opero.*`（地址、包名、名字），步骤、签名证书、自动更新、常见问题见 `docs/android/自己打包.md`。
+>
+> 网页的手机版效果好，App 直接用它，不再两套界面各写一遍。以前写的原生会话列表 / 聊天（0.4.x，没编通过）挪到了 `native-ui/`，不参与编译；以后觉得哪一页手感不够，再把那一页拿回来换成原生（见 `native-ui/README.md`）。
 
-## 功能清单（0.5.0）
+## 功能清单（0.6.0）
 
 勾上 = 代码写了；「待试编」= 还没在流水线上编过、没在手机上点过。
 
 **登录和账号（原生）**
-- [x] 地址（先查 `/api/health`）→ 账号密码 → 两步验证；可选配对码；地址、账号预填
+- [x] Opero 地址打包进 App（`opero.server`，或在 Opero 里编时自动带上 `OPERO_SERVER`）：登录只输账号密码；没打包地址的才让填（先查 `/api/health`）
+- [x] 账号密码 → 两步验证；可选配对码；账号预填
 - [x] 网页上断开这台 / 改了密码（任何接口 `401 DEVICE`）→ 回登录页并说明；连不上 → 出错页（重试 / 退出登录）
 - [x] 登录后用票（`POST /api/app/ticket`）免登录打开整个网页；网页登录过期（`relogin`）自动再换票
 
@@ -23,6 +26,9 @@
 **通知（原生）**
 - [x] 常驻连接收提醒（要你决定 / 严重告警 / 知道就行）、「我知道了」、开机自启、看门狗
 - [x] 点通知直达那个会话（网页开着就交给网页打开，没开就带在票里）；正看着的会话不弹（`setRoute`）
+
+**自动更新（内置，0.6.0）**
+- [x] 打开、回到前台超过 6 小时：`GET /api/app/update`（带包名、versionCode）问自己的 Opero；有新的弹窗 → 下载（带设备令牌）→ 核对 sha256 → 系统安装。后台那半（从安装包里按包名找、记这台跟测试还是正式）见 `docs/交接.md`「待确认」
 
 **以后**
 - [ ] 哪一页手感不够就换成原生（先看聊天）：代码在 `native-ui/`
@@ -53,9 +59,9 @@
 
 ## 编译 / 发版
 
-- 开发机上不编 Android。在 Opero 里：项目 opero 的编译组件「安卓」（模板 android、`subdir=code/android`、`versionFile=code/android/app/build.gradle.kts`、只走云效流水线 5421218）。改完提交推送后 `build_try component=安卓` → `build_status component=安卓` 看日志，编出没签名的 release 包（`*-unsigned.apk`）。
-- 发版前改 `app/build.gradle.kts` 的 `versionName` 和 `versionCode`。
-- 测试包：发布目标「测试」（发到安装包「安卓 · 测试」，部署前用签名证书签名）→ `package_share` 出扫码装的链接。证书不进仓库。正式发布由人来发。
+- 完整步骤（改哪些、签名证书、在 Opero 里 / 自己电脑上打包、发给人装、自动更新）见 `docs/android/自己打包.md`。
+- 在 Opero 里：编译组件「安卓」（模板 android、`subdir=code/android`、`versionFile=code/android/app/build.gradle.kts`、走流水线）→ `build_try component=安卓` → `build_status component=安卓` 看日志，编出没签名的 release 包（`*-unsigned.apk`）；发布目标存进安装包（`package=android:test` / `android:prod`）并用签名证书签名 → `package_share` 出下载链接。证书不进仓库。
+- 每次发新版改 `app/build.gradle.kts` 的 `versionName` 和 `versionCode`（`versionCode` 每次 +1，自动更新按它比新旧）。
 
 ## 怎么测（装上以后）
 

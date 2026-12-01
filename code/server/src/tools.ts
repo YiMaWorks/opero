@@ -33,7 +33,7 @@ import * as prs from './prs.ts'
 import * as dns from './dns.ts'
 import * as inbox from './inbox.ts'
 import { fillSecrets } from './secrets.ts'
-import { getSecret, scrub } from './vault.ts'
+import { delSecret, getSecret, scrub, setSecret } from './vault.ts'
 import * as packages from './packages.ts'
 import * as egress from './egress.ts'
 import * as permissions from './permissions.ts'
@@ -119,7 +119,7 @@ export const TOOLS = [
   { name: 'release_target_set', description: 'Create or update a release target (environment) of your project: which build component it ships (build; required when the project has more than one; "none" = no build, just run the deploy command), which servers, deploy dir (registered as deployable on those servers automatically), the deploy script inside the package (default deploy.sh) or a deploy command, health-check URL, versions to keep. Targets on production (protected) servers always ask the owner before each release; you cannot loosen a permission the owner set. Then build_try and release_publish.', inputSchema: S({ workspace: str('project (default: yours)'), name: str('target name, e.g. 测试 / 生产'), env: str('which environment this is: 生产 / 预发 / 测试 / 开发 (optional; default = the servers\' environment tag). Marking it 生产 makes every release ask the owner'), build: str('build component name or id to ship, or "none"'), servers: { type: 'array', items: { type: 'string' }, description: 'server names or ids (list_servers)' }, dir: str('absolute deploy dir on the servers'), script: str('deploy script inside the package (default deploy.sh)'), command: str('or: command run in the deploy dir when the package has no script / nothing is built'), health: str('http(s) URL that should answer after deploy'), keep: { type: 'integer', description: 'packages kept per server for rollback (default 5)' }, package: str('instead of servers: store the built (and signed) package into the project\'s package slot, as "platform:channel", e.g. "android:test" / "ios:prod" (platform android / ios / mac / windows / linux, channel test / prod). Use this for apps: no servers, dir or deploy script needed; "none" turns it back into a server target'), permission: { type: 'string', enum: ['auto', 'ask'], description: 'auto = you may release directly (non-production only); ask = owner approves each release' }, sign: str('Android packages must be signed to install: name of an Android signing certificate you may use (build_info lists them), or "none"') }, ['name']) },
   { name: 'request_credential', description: 'Ask the owner for a key / token / account you need and cannot get yourself (e.g. a Codeup token with pipeline permission, a Jenkins API token, a GitHub token with workflow scope, a database account). Posts a card with a button that opens the right "new credential" page with step-by-step instructions; when the owner saves it, it is granted to you and you get a message to continue. Say exactly which permissions are needed and why. Before asking, check setup_info / list_credentials: if the owner already has it but did not grant it to you, say so instead.', inputSchema: S({ group: { type: 'string', enum: ['代码仓库', '数据库', '服务器', '云账号', '签名证书', '其它'] }, kind: str('type inside the group, e.g. Codeup / GitHub / GitLab / MySQL / Jenkins / 阿里云'), why: str('one or two lines: what you will do with it'), perms: str('exact permissions to tick') }, ['group', 'why']) },
   { name: 'schedule_list', description: 'List the scheduled / webhook tasks (triggers): id, name, when, which employee, what it is told, enabled, last run, webhook path.', inputSchema: S({}) },
-  { name: 'schedule_set', description: 'Create or change a scheduled task (trigger) that hands an employee a message on a schedule or when a webhook is called. The owner just says it in chat ("每天 18:00 给我发小结") — you set it up. when: 每 N 分钟 (≥5) / 每 N 小时 / 每天 HH:MM / 工作日 HH:MM / 每周一 HH:MM / webhook. Default employee: you. Write prompt as the full instruction the employee gets each time.', inputSchema: S({ id: str('existing trigger id to change (schedule_list); omit to create'), when: str('schedule rule (see description) or "webhook"'), prompt: str('what the employee is told each time'), employee: str('employee name or id (default: you)'), name: str('short name (optional, auto)'), enabled: { type: 'boolean' } }) },
+  { name: 'schedule_set', description: 'Create or change a scheduled task (trigger) that hands an employee a message on a schedule or when a webhook is called. The owner just says it in chat ("每天 18:00 给我发小结") — you set it up. when: 每 N 分钟 (≥5) / 每 N 小时 / 每天 HH:MM / 工作日 HH:MM / 每周一 HH:MM / webhook. Default employee: you. Write prompt as the full instruction the employee gets each time.', inputSchema: S({ id: str('existing trigger id to change (schedule_list); omit to create'), when: str('schedule rule (see description) or "webhook"'), prompt: str('what the employee is told each time'), employee: str('employee name or id (default: you)'), name: str('short name (optional, auto)'), enabled: { type: 'boolean' }, webhook_secret: str('webhooks only: "generate" = require a signature with a new secret (returned once; put it in GitHub "Secret" / GitLab "Secret token", or sign X-Opero-Signature: sha256=HMAC-SHA256(secret, body)); "none" = no signature') }) },
   { name: 'schedule_delete', description: 'Delete a scheduled task (trigger) by id.', inputSchema: S({ id: str('trigger id') }, ['id']) },
   { name: 'server_dir_set', description: 'Register (or remove) a directory on a server: read = employees may read it, write = employees may read and write it (Opero grants the AI user ACL access), deploy = releases may deploy into it. Use when you need access to a dir or a release needs a deploy dir. Write access on production servers asks the owner first.', inputSchema: S({ server: str('server name or id'), path: str('absolute path, at least two levels'), mode: { type: 'string', enum: ['read', 'write', 'deploy'] }, note: str('what it is (optional)'), remove: { type: 'boolean' } }, ['server', 'path']) },
   { name: 'log_register', description: 'Register (or remove) a log on a server so log_scan and the owner\'s log viewer find it: file (absolute path, may contain *), dir (all *.log inside) or service (systemd unit). Find the real log locations yourself first (server_exec: ls, systemctl, the app config).', inputSchema: S({ server: str('server name or id'), kind: { type: 'string', enum: ['file', 'dir', 'service'] }, path: str('path or service name'), note: str('what it is (optional)'), remove: { type: 'boolean' } }, ['server', 'kind', 'path']) },
@@ -241,7 +241,7 @@ async function callTool0(run: Run, name: string, args: any): Promise<ToolResult>
     case 'schedule_delete': {
       const t = get<Trigger>('triggers', String(args.id ?? ''))
       if (!t) return fail('没有这个定时任务（schedule_list 看 id）')
-      del('triggers', t.id); emit({ t: 'del', coll: 'triggers', id: t.id })
+      del('triggers', t.id); emit({ t: 'del', coll: 'triggers', id: t.id }); delSecret(`hook-${t.id}`)
       audit({ via: emp.name, action: 'trigger.delete', target: t.name, level: '写', result: '成功', how: '员工' })
       return ok(`已删掉「${t.name}」`)
     }
@@ -280,7 +280,7 @@ async function approve(run: Run, emp: Employee, a: { tool_name?: string; input?:
     audit({ via: emp.name, action: 'policy.deny', target: cmd.slice(0, 120), level: '写', result: '拒绝', how: banned })
     return deny(`${banned}（这台机器的规矩）`)
   }
-  // 照 KidLock：灾难性的直接拒绝（告诉员工原因、别换写法再试），不弹卡片；别的「自动」审核方式下一律直接跑
+  // 灾难性的直接拒绝（告诉员工原因、别换写法再试），不弹卡片；别的「自动」审核方式下一律直接跑
   const fatal = CATASTROPHIC.why(cmd)
   if (fatal) {
     audit({ via: emp.name, action: 'command.deny', target: cmd.slice(0, 120), level: '危险', result: '拒绝', how: fatal })
@@ -349,7 +349,7 @@ function sendCard(emp: Employee, a: { title?: string; tag?: string; rows?: strin
 
 async function sendFile(emp: Employee, a: { path?: string; name?: string }): Promise<ToolResult> {
   const p = path.posix.resolve(String(a.path ?? ''))
-  if (p.startsWith(cfg.data)) return fail('不能发这个目录里的文件')
+  // 本机的路径在 pullFromHost 里查（顺着符号链接找真文件，必须在工作目录里）
   // 员工可能跑在别的服务器上：文件在那台，先拿到 Opero 这台
   const host = runner.hostOf(emp)
   let got: { tmp: string; size: number }
@@ -1002,7 +1002,7 @@ async function buildTool(name: string, emp: Employee, a: any): Promise<ToolResul
 function scheduleList(): ToolResult {
   return ok(JSON.stringify(all<Trigger>('triggers').map((t) => ({ id: t.id, name: t.name, when: t.kind === 'Webhook' ? 'webhook' : t.rule, employee: get<Employee>('employees', t.employee)?.name ?? t.employee, enabled: t.enabled, last: t.last, prompt: t.prompt, ...(t.hookToken ? { webhookPath: `/hook/${t.hookToken}（前面加 Opero 的地址）` } : {}) })), null, 1))
 }
-function scheduleSet(emp: Employee, a: { id?: string; when?: string; prompt?: string; employee?: string; name?: string; enabled?: boolean }): ToolResult {
+function scheduleSet(emp: Employee, a: { id?: string; when?: string; prompt?: string; employee?: string; name?: string; enabled?: boolean; webhook_secret?: string }): ToolResult {
   const old = a.id ? get<Trigger>('triggers', String(a.id)) : undefined
   if (a.id && !old) return fail('没有这个定时任务（schedule_list 看 id）')
   const target = a.employee ? all<Employee>('employees').find((e) => e.id === a.employee || e.name === a.employee) ?? all<Employee>('employees').find((e) => e.role === a.employee) : undefined
@@ -1012,9 +1012,15 @@ function scheduleSet(emp: Employee, a: { id?: string; when?: string; prompt?: st
   if (!old && !String(a.prompt ?? '').trim()) return fail('prompt 要写：每次交给员工的那段话')
   try {
     const t = makeTrigger({ ...(when !== undefined ? { kind: hook ? 'Webhook' : '定时', rule: hook ? '' : when } : {}), employee: target?.id ?? old?.employee ?? emp.id, ...(a.prompt !== undefined ? { prompt: a.prompt } : {}), ...(a.name ? { name: a.name } : {}), ...(a.enabled !== undefined ? { enabled: a.enabled } : {}) }, old)
+    // Webhook 签名：generate = 生成一个新密钥（只这次告诉你，去对方那边填上）；none = 不要签名
+    let secretNote = ''
+    if (a.webhook_secret !== undefined && t.kind === 'Webhook') {
+      if (/^(none|off|)$/i.test(String(a.webhook_secret).trim())) { delSecret(`hook-${t.id}`); t.hookSigned = undefined; secretNote = '；不再要求签名' }
+      else { const sec = crypto.randomBytes(24).toString('base64url'); setSecret(`hook-${t.id}`, sec); t.hookSigned = true; secretNote = `；要签名了，密钥（只显示这一次，填到对方的 Webhook 设置里：GitHub 填 Secret、GitLab 填 Secret token，别的按 X-Opero-Signature: sha256=HMAC-SHA256(密钥, 请求体)）：${sec}` }
+    } else if (old?.hookSigned) t.hookSigned = true
     put('triggers', t); emit({ t: 'put', coll: 'triggers', item: t.hookToken ? { ...t, hookPath: `/hook/${t.hookToken}` } : t })
     audit({ via: emp.name, action: old ? 'trigger.update' : 'trigger.create', target: `${t.name}（${t.rule}）`, level: '写', result: '成功', how: '员工' })
-    return ok(`${old ? '已改' : '已建'}「${t.name}」：${t.kind === 'Webhook' ? `有人 POST 到 /hook/${t.hookToken} 时` : t.rule}交给 ${get<Employee>('employees', t.employee)?.name}${t.enabled ? '' : '（停用中）'}`)
+    return ok(`${old ? '已改' : '已建'}「${t.name}」：${t.kind === 'Webhook' ? `有人 POST 到 /hook/${t.hookToken} 时` : t.rule}交给 ${get<Employee>('employees', t.employee)?.name}${t.enabled ? '' : '（停用中）'}${secretNote}`)
   } catch (e) { return fail((e as Error).message) }
 }
 
@@ -1272,7 +1278,7 @@ async function dbQuery(run: Run, emp: Employee, a: { database?: string; db?: str
   const sql = String(a.sql ?? '').trim()
   const blocked = credBlock(emp, ds.credential, `库「${ds.name}」的账号`)
   if (blocked) return fail(blocked)
-  const read = isReadSql(sql)
+  const read = isReadSql(sql, ds.kind)
   if (!read) {
     if (!ds.writable) return fail('这个库只接了只读账号，不能改数据')
     if (emp.approval === 'plan') return fail('现在是「只看不改」')
@@ -1296,6 +1302,11 @@ async function gitSync(emp: Employee, a: { workspace?: string; rebase?: boolean;
   const k = String(a.workspace ?? '') || emp.workspace
   const w = all<Workspace>('workspaces').find((x) => x.id === k || x.name === k)
   if (!w) return fail('没有这个项目')
+  // 别的项目：要那个项目的仓库凭证给了你才行（不然谁都能拿别的项目的令牌推拉）
+  if (w.id !== emp.workspace) {
+    const blocked = credBlock(emp, w.credential, `项目「${w.name}」的仓库`)
+    if (blocked) return fail(`${blocked}。要动别的项目的仓库，用 request_permission 申请它的凭证`)
+  }
   const out = await syncWorkspace(w, { rebase: a.rebase, push: a.push })
   audit({ via: emp.name, action: a.push ? 'git.push' : 'git.sync', target: w.name, level: a.push ? '写' : '读', result: /失败/.test(out) ? '失败' : '成功', how: '用主人的令牌' })
   return { text: out, isError: /失败/.test(out) }

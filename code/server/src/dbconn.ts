@@ -12,13 +12,68 @@ export interface QueryResult { cols: string[]; rows: string[][]; ms: number; tot
 const MAX_ROWS = 200
 const TIMEOUT = 15_000
 
-export function isReadSql(sql: string) {
-  const s = stripComments(sql).trim().replace(/;\s*$/, '')
+/** 只读语句才不用确认、放在只读事务里跑，所以宁可错判成写。先按方言把字符串、带引号的名字、注释都去掉，
+ *  只看剩下的代码：有分号（多句）或者写的关键字 / 有副作用的函数就算写。
+ *  以前只用正则删注释：引号里的 `--` 被当成注释，把后面的「; commit; delete」一起吞了（2026-12-01 安全审核） */
+export function isReadSql(sql: string, kind?: string) {
+  const code = sqlCode(sql, kind)
+  if (code === null) return false
+  const s = code.trim().replace(/;\s*$/, '')
   if (s.includes(';')) return false
-  return /^(select|show|describe|desc|explain|with|values|table)\b/i.test(s) && !/\b(insert|update|delete|merge|alter|drop|truncate|create|grant|revoke)\b/i.test(s.replace(/'[^']*'/g, ''))
+  return /^(select|show|describe|desc|explain|with|values|table)\b/i.test(s) && !WRITEISH.test(s) && !(kind === 'SQL Server' && WRITEISH_MSSQL.test(s))
 }
-const stripComments = (s: string) => s.replace(/--[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
+// 查询里任何位置出现都算写的：写语句的关键字、有副作用 / 能读写服务器文件的函数。
+// 只在语句开头才算写的词（start、comment、lock、replace()、explain analyze 这些常是列名 / 普通函数）不放这里：开头本来就只认 select / show / with…
+const WRITEISH = /\b(insert|update|delete|merge|alter|drop|truncate|create|grant|revoke|upsert|call|exec|execute|into\s+(outfile|dumpfile)|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_write_file|lo_import|lo_export|lo_unlink|dblink\w*|setval|nextval|load_file|sleep|benchmark|pg_sleep|xp_\w+|sp_\w+|openrowset|opendatasource|openquery|dbms_\w+|utl_\w+)\b/i
+// SQL Server 不用分号也能连着写好几句（select 1 exec …）：这些词出现在哪都算写
+const WRITEISH_MSSQL = /\b(begin|commit|rollback|save|declare|set|use|kill|shutdown|backup|restore|waitfor|dbcc|reconfigure|bulk|go)\b/i
 
+/** 去掉字符串、带引号的名字、注释，留下代码（字符串换成 ''，名字换成 x）。拿不准（字符串没结尾之类）回 null = 当写 */
+function sqlCode(sql: string, kind?: string): string | null {
+  const pg = kind === 'PostgreSQL'
+  const my = kind === 'MySQL' || kind === 'MariaDB'
+  let out = ''
+  let i = 0
+  const n = sql.length
+  while (i < n) {
+    const ch = sql[i]
+    const two = sql.slice(i, i + 2)
+    if (two === '--') { const e = sql.indexOf('\n', i); if (e < 0) break; i = e; continue }
+    if (my && ch === '#') { const e = sql.indexOf('\n', i); if (e < 0) break; i = e; continue }
+    if (two === '/*') {
+      // PostgreSQL 的块注释能嵌套；别的不能。MySQL 的 /*! … */ 里面是会执行的代码：当写
+      if (my && sql[i + 2] === '!') return null
+      let depth = 1; let j = i + 2
+      while (j < n && depth > 0) {
+        if (sql.startsWith('*/', j)) { depth--; j += 2 } else if (pg && sql.startsWith('/*', j)) { depth++; j += 2 } else j++
+      }
+      if (depth > 0) return null
+      out += ' '; i = j; continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`' || (ch === '[' && !pg && !my)) {
+      const close = ch === '[' ? ']' : ch
+      let j = i + 1
+      for (;;) {
+        if (j >= n) return null
+        // MySQL 的字符串里反斜杠是转义：按转义算（字符串更长、里面的东西不会被当成代码放过去）
+        if (my && ch !== '`' && sql[j] === '\\') { j += 2; continue }
+        if (sql[j] === close) { if (sql[j + 1] === close) { j += 2; continue } break }
+        j++
+      }
+      out += ch === "'" ? "''" : 'x'; i = j + 1; continue
+    }
+    if (pg && ch === '$') {
+      const m = sql.slice(i).match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/)
+      if (m) {
+        const end = sql.indexOf(m[0], i + m[0].length)
+        if (end < 0) return null
+        out += "''"; i = end + m[0].length; continue
+      }
+    }
+    out += ch; i++
+  }
+  return out
+}
 const SENSITIVE = /pass|pwd|secret|token|salt|phone|mobile|tel|id_?card|idno|身份证|手机|email|bank|card_?no/i
 function mask(col: string, v: string) {
   if (!SENSITIVE.test(col) || !v) return v
@@ -36,7 +91,7 @@ const table = (cols: string[], all: unknown[][], t0: number): QueryResult => ({ 
 /** password：还没存进保险箱时（新增凭证点「测试连接」）直接给；db：整个实例接进来的，这次查哪个库（不给就用 ds.db） */
 export async function runQuery(ds: DataSource, sql: string, opts: { write?: boolean; password?: string; db?: string } = {}): Promise<QueryResult> {
   if (opts.db) ds = { ...ds, db: opts.db }
-  const read = isReadSql(sql)
+  const read = isReadSql(sql, ds.kind)
   if (!read && !opts.write) throw new Error('这不是只读语句')
   const t0 = Date.now()
   const acc = account(ds)
@@ -87,7 +142,7 @@ export async function runQuery(ds: DataSource, sql: string, opts: { write?: bool
   await c.connect()
   try {
     if (read) await c.query('BEGIN READ ONLY')
-    const r = await c.query({ text: sql, rowMode: 'array' })
+    const r = await c.query({ text: sql, rowMode: 'array', ...(read ? { queryMode: 'extended' as const } : {}) })
     if (read) await c.query('ROLLBACK')
     const cols = (r.fields ?? []).map((f) => f.name)
     if (!cols.length) return { cols: [], rows: [], total: 0, affected: r.rowCount ?? 0, ms: Date.now() - t0 }

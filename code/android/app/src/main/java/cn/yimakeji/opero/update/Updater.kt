@@ -18,15 +18,23 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
- * App 内更新：问自己那套 Opero 有没有新外壳（GET /api/app/update → versionCode / versionName / url / sha256 / must / notes），
- * 下载到 files/update/、核对 sha256，交给系统安装器（第一次要在系统设置里允许「安装未知应用」）。
- * 外壳很少要更新：界面都在网页里，网页随 Opero 一起发版。
+ * App 内更新（内置，用户不用配）：问自己那套 Opero 有没有新的 App——
+ *   GET /api/app/update?platform=android&appId=<包名>&build=<versionCode>&version=<versionName>（设备令牌）
+ *   → { versionCode, versionName, url, sha256, must, notes }；没有新的回 versionCode 0。
+ * 新包来自这套 Opero 的「安装包」（发布目标存进安装包的那一格，后台按包名对上、跟这台手机装的是测试还是正式），
+ * 下载（带设备令牌）到 files/update/、核对 sha256，交给系统安装器（第一次要在系统设置里允许「安装未知应用」）。
+ * 界面在网页里随 Opero 一起更新，这里更新的是外壳（登录、推送、下载这些原生能力）。
  */
 object Updater {
     data class Latest(val code: Int, val name: String, val url: String, val sha256: String?, val must: Boolean, val notes: String)
 
     suspend fun check(): Latest? {
-        val o = Api.call("GET", "/api/app/update", query = mapOf("platform" to "android", "build" to BuildConfig.VERSION_CODE))
+        val o = Api.call("GET", "/api/app/update", query = mapOf(
+            "platform" to "android",
+            "appId" to BuildConfig.APPLICATION_ID,
+            "build" to BuildConfig.VERSION_CODE,
+            "version" to BuildConfig.VERSION_NAME,
+        ))
         val code = o.optInt("versionCode", 0)
         val url = o.optString("url")
         if (code <= BuildConfig.VERSION_CODE || url.isBlank()) return null
@@ -40,7 +48,11 @@ object Updater {
         val dir = File(ctx.filesDir, "update").apply { mkdirs() }
         val f = File(dir, "opero-${l.code}.apk")
         val url = if (l.url.startsWith("http")) l.url else (Api.store.server ?: "") + l.url
-        client.newCall(Request.Builder().url(url).header("User-Agent", Api.userAgent).build()).execute().use { r ->
+        // 自己那套 Opero 的下载地址要带设备令牌（安装包不公开）
+        val req = Request.Builder().url(url).header("User-Agent", Api.userAgent)
+            .apply { if (Api.isOwn(url)) Api.store.deviceToken?.let { header("Authorization", "Bearer $it") } }
+            .build()
+        client.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw IllegalStateException(Tr.s(R.string.download_failed_code, r.code.toString()))
             val body = r.body ?: throw IllegalStateException(Tr.s(R.string.download_failed))
             val total = body.contentLength()

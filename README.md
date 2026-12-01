@@ -262,7 +262,7 @@ Opero is designed to be forked and changed — and since every app feature has a
 
 ## Contributing
 
-Issues and pull requests are welcome. Please open an issue first for larger changes.
+Issues and pull requests are welcome. Please open an issue first for larger changes. This repository is a read-only mirror, so pull requests are applied upstream and credited to you — see [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? Please report it privately: [SECURITY.md](SECURITY.md).
 
 ## Keywords
 

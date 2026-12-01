@@ -95,8 +95,15 @@ function add(i: InboxItem, quiet: boolean) {
 }
 
 // ---------- 邮箱（IMAP） ----------
-/** 连 IMAP：连不上记进「最近连不上的」，报错带上去哪换出口 */
-async function imapConnect(client: ImapFlow, c: Channel) {
+/** 连 IMAP：连不上记进「最近连不上的」，报错带上去哪换出口。
+ *  先挂 error 监听：ImapFlow 是 EventEmitter，连上以后 socket 超时会异步 emit('error')——没人接 Node 会把整个 Opero 进程打死
+ *  （问题清单「收件箱 IMAP 连接超时没接住 error」，try / catch 管不住事件）。正在 await 的连接 / 取信自己会 reject，由外面接 */
+export async function imapConnect(client: ImapFlow, c: Channel) {
+  client.on('error', (e: unknown) => {
+    const err = (e as { _err?: unknown })._err ?? e
+    if (egress.netErr(err)) egress.noteFail(c.imapHost!, c.imapPort || 993, `收件箱「${c.name}」`, err)
+    console.warn(`收件箱「${c.name}」IMAP 连接出错（已接住）：${(err as Error)?.message ?? err}`)
+  })
   try { await client.connect() } catch (e) {
     const err = (e as { _err?: unknown })._err ?? e
     if (egress.netErr(err)) egress.noteFail(c.imapHost!, c.imapPort || 993, `收件箱「${c.name}」`, err)
@@ -139,7 +146,7 @@ export async function emailBody(i: InboxItem): Promise<string> {
   const pass = c && getSecret(c.cred)
   if (!c || !pass || !i.uidNum) throw new Error('取不到原邮件')
   const cred = get<Credential>('credentials', c.cred)
-  const client = new ImapFlow({ host: c.imapHost!, port: c.imapPort || 993, secure: (c.imapPort || 993) === 993, auth: { user: c.user || cred?.user || '', pass }, logger: false, proxy: egress.proxyFor(c.imapHost!) })
+  const client = new ImapFlow({ host: c.imapHost!, port: c.imapPort || 993, secure: (c.imapPort || 993) === 993, auth: { user: c.user || cred?.user || '', pass }, logger: false, socketTimeout: 60_000, proxy: egress.proxyFor(c.imapHost!) })
   await imapConnect(client, c)
   try {
     await client.mailboxOpen('INBOX', { readOnly: true })

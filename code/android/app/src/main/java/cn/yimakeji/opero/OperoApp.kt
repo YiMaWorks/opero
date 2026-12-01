@@ -26,6 +26,13 @@ class OperoApp : Application() {
             if (!ready) {
                 Api.store = Store(ctx.applicationContext)
                 I18n.init(ctx, Api.store.lang)
+                // 打包时写进 App 的 Opero 地址（gradle.properties 的 opero.server / OPERO_SERVER）：一律连它；
+                // 换了地址重新打包装上，原来那套的登录作废
+                val baked = BuildConfig.DEFAULT_SERVER
+                if (baked.isNotEmpty() && Api.store.server != baked) {
+                    Api.store.clearPairing()
+                    Api.store.server = baked
+                }
             }
         }
     }

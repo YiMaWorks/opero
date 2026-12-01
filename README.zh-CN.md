@@ -262,7 +262,7 @@ Opero 生来就是给你 fork 了改的——而且应用里每个功能都有 M
 
 ## 参与
 
-欢迎提 issue 和 PR。大一点的改动请先开 issue 聊。
+欢迎提 issue 和 PR。大一点的改动请先开 issue 聊。这个仓库是只读镜像，PR 会由维护者在主仓库里做进去并署上你的名字，见 [CONTRIBUTING.md](CONTRIBUTING.md)。发现安全问题请私下报告：[SECURITY.md](SECURITY.md)。
 
 ## 关键词
 

@@ -1,3 +1,4 @@
+import { watchErrors } from './clientErrors'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
@@ -23,6 +24,6 @@ ready.finally(() => {
       </ErrorBoundary>
     </StrictMode>,
   )
-  if (LIVE) boot()
+  if (LIVE) { boot(); watchErrors() }
   startUpdateCheck()
 })

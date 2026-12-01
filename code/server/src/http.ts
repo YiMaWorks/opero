@@ -78,9 +78,21 @@ export function parseCookies(h?: string): Record<string, string> {
   return out
 }
 
+/** 客户端 IP（登录、验证码、配对码限流按它算）。X-Forwarded-For 谁都能自己填，所以只有连进来的是可信的反向代理
+ *  （本机，或者 OPERO_TRUST_PROXY 里列的地址 / 前缀，比如 Docker 里的 nginx 容器）时才看它，而且取最后一段（最近那层代理加的）；
+ *  别的一律用连接本身的地址。自带的 nginx 配置是用 $remote_addr 覆盖这个头，也对 */
+const TRUST = String(process.env.OPERO_TRUST_PROXY ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+const bare = (ip: string) => ip.replace(/^::ffff:/, '')
+export function trustedProxy(peer: string): boolean {
+  const p = bare(peer)
+  return p === '127.0.0.1' || p === '::1' || TRUST.some((t) => p === t || (t.endsWith('.') && p.startsWith(t)) || (t.endsWith(':') && p.startsWith(t)))
+}
 export function clientIp(req: IncomingMessage) {
-  const xf = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()
-  return xf || req.socket.remoteAddress || ''
+  const peer = req.socket.remoteAddress || ''
+  if (!trustedProxy(peer)) return bare(peer)
+  const xf = String(req.headers['x-forwarded-for'] ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+  const real = String(req.headers['x-real-ip'] ?? '').trim()
+  return bare(xf[xf.length - 1] || real || peer)
 }
 
 export function isHttps(req: IncomingMessage) { return req.headers['x-forwarded-proto'] === 'https' || (req.socket as any).encrypted === true }

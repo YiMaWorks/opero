@@ -6,20 +6,35 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// Opero App：核心页面原生（Kotlin + Jetpack Compose），其它页面先嵌网页（WebView），见 docs/多端架构.md、docs/规范/App外壳.md
+// Opero App：界面用网页的手机版，原生做登录和外壳能力，见 docs/规范/App外壳.md
 // 签名不在这里：流水线编没签名的 release 包，发布时再签名（证书不进仓库、不进流水线）
+// 自己打包要改的（地址、包名、名字）在 gradle.properties 的 opero.*，说明见 docs/android/自己打包.md
+
+/** gradle.properties 里的 opero.*（空的当没填） */
+fun opero(key: String): String? = (findProperty("opero.$key") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+
+// Opero 地址：gradle.properties 的 opero.server 优先；在 Opero 里打包时 Opero 传进来 OPERO_SERVER；都没有 = 登录页让用户填
+val operoServer = (opero("server") ?: System.getenv("OPERO_SERVER")?.trim().orEmpty()).trimEnd('/')
+require(operoServer.isEmpty() || Regex("^https?://[^/\\s]+(/\\S*)?$").matches(operoServer)) {
+    "opero.server 要写成 https://你的域名（现在是「$operoServer」）"
+}
+val operoAppId = opero("appId") ?: "cn.yimakeji.opero"
+require(Regex("^[a-zA-Z][\\w]*(\\.[a-zA-Z][\\w]*)+$").matches(operoAppId)) { "opero.appId 要写成 com.你的公司.opero 这样（现在是「$operoAppId」）" }
+val operoAppName = opero("appName") ?: "Opero"
+
 android {
-    namespace = "cn.yimakeji.opero"
+    namespace = "cn.yimakeji.opero" // 代码的包名，不用改；装到手机上的包名是下面的 applicationId
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "cn.yimakeji.opero"
+        applicationId = operoAppId
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.5.0"
-        // 登录页里默认填的地址（一人一套，用户改成自己的）
-        buildConfigField("String", "DEFAULT_SERVER", "\"\"") // 官网（opero.yimakeji.cn / yimaworks.com）只是介绍和试用，不预填；用户填自己服务器上的 Opero
+        versionCode = 10
+        versionName = "0.6.0"
+        // 打包进 App 的 Opero 地址：有就不让用户填
+        buildConfigField("String", "DEFAULT_SERVER", "\"$operoServer\"")
+        resValue("string", "app_name", operoAppName.replace("\\", "\\\\").replace("'", "\\'").replace("\"", "\\\""))
     }
 
     buildTypes {

@@ -625,7 +625,7 @@ export async function send(empId: string, text: string, files: Attachment[] = []
 }
 
 
-/** 员工这个月的预算用满了：返回原因。项目预算 2026-11-28 去掉了（主人定的：没意义，界面也不给设），老数据里的不再管 */
+/** 员工这个月的预算用满了：返回原因。项目预算已经去掉（没意义，界面也不给设），老数据里的不再管 */
 export function budgetOver(emp: Employee): string {
   if (emp.budget && monthCostOf({ emp: emp.id }) >= emp.budget) return `「${emp.name}」这个月的预算（$${emp.budget}）用满了，先停下。到员工资料里调高预算再试。`
   return ''
@@ -661,6 +661,15 @@ function writeUser(l: Live, text: string, files: Attachment[]) {
 const withFiles = (text: string, files: Attachment[]) =>
   files.length ? `${text}\n\n主人发来的文件（可以直接读）：\n${files.map((f) => `- ${f.path}（${f.name}）`).join('\n')}` : text
 
+/** 令牌能不能走父进程的环境变量：Linux（有 /proc）；别的服务器还要 Agent 够新 */
+function hostIsLinux(host: string): boolean {
+  if (hosts.isLocal(host)) return process.platform === 'linux'
+  const sv = get<Server>('servers', host)
+  const os = String(sv?.os ?? '')
+  // 那台的 MCP 脚本是 Agent 自带的：0.44.0 起才会从父进程读令牌（老的只认配置里的）
+  return !!os && !/darwin|mac|windows|bsd/i.test(os) && agents.agentAtLeast(sv, '0.44.0')
+}
+
 function start(emp: Employee, text: string, files: Attachment[]) {
   const ask = text // 主人原话（自动提交的说明用；下面可能在前面加 Opero 的提示）
   const s = sessionFor(emp.id)
@@ -672,7 +681,12 @@ function start(emp: Employee, text: string, files: Attachment[]) {
   const runId = uid('r')
   const token = crypto.randomBytes(24).toString('base64url')
   const { env, secrets, cred } = aiEnv(exec, host, emp)
-  const mcpEnv = { OPERO_API: hosts.apiBase(host), OPERO_TOKEN: token }
+  // 这一轮的令牌不写进命令行参数（ps 谁都看得到）：放在执行器自己的环境变量里，MCP 脚本从父进程的 /proc/<pid>/environ 读（只有同一个账号读得到）。
+  // 不是 Linux 的机器没有 /proc：照旧写进 MCP 配置
+  env.OPERO_MCP_TOKEN = token
+  secrets.push(token)
+  const viaParent = hostIsLinux(host)
+  const mcpEnv: Record<string, string> = viaParent ? { OPERO_API: hosts.apiBase(host), OPERO_TOKEN_FROM: 'parent' } : { OPERO_API: hosts.apiBase(host), OPERO_TOKEN: token }
   const uploads = hosts.isLocal(host) ? path.join(empHome(emp), 'uploads') : path.posix.join(homeOn(emp, host), 'uploads')
   const mkdirs = hosts.isLocal(host) ? [] : [uploads, cwd]
   const mcpScript = hosts.isLocal(host) ? MCP_SCRIPT : '{{MCP}}'
@@ -770,7 +784,7 @@ function start(emp: Employee, text: string, files: Attachment[]) {
         '-c', `mcp_servers.opero.command=${q(hosts.nodeBin(host))}`,
         '-c', `mcp_servers.opero.args=[${q('--disable-warning=ExperimentalWarning')},${q(mcpScript)}]`,
         '-c', `mcp_servers.opero.env.OPERO_API=${q(mcpEnv.OPERO_API)}`,
-        '-c', `mcp_servers.opero.env.OPERO_TOKEN=${q(token)}`,
+        '-c', viaParent ? 'mcp_servers.opero.env.OPERO_TOKEN_FROM="parent"' : `mcp_servers.opero.env.OPERO_TOKEN=${q(token)}`,
         '-c', 'mcp_servers.opero.tool_timeout_sec=1800']
       const imgs = files.filter((f) => f.image).map((f) => f.path)
       if (imgs.length) args.push('--image', imgs.join(','))
@@ -1113,7 +1127,7 @@ export function takePreApproved(key: string): { verified: boolean } | undefined 
 }
 
 /** 卡片等不到了（员工那边的工具最多等半小时左右——Claude Code / Codex 的限制；这一轮结束了；Opero 重启了）：
- *  卡片不关，标 late 留着（红点照旧），主人什么时候点都行，点了再告诉员工（api.ts 的卡片按钮）。2026-11-28 主人定的：申请一直在 */
+ *  卡片不关，标 late 留着（红点照旧），主人什么时候点都行，点了再告诉员工（api.ts 的卡片按钮）：申请一直在 */
 export function markLate(msgId: string) {
   const c = getCard(msgId)
   if (c && c.state === 'open') patchMsg(msgId, { card: { ...c, data: { ...c.data, pending: false, late: true } } })

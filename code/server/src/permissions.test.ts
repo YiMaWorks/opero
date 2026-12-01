@@ -75,3 +75,34 @@ test('确认卡：员工没等到（这一轮结束）卡片留着；主人晚�
   assert.equal(told(), n + 1, '告诉员工了')
   assert.equal(text(await callTool(run, 'confirm', { title: '重启 nginx', detail: 'systemctl restart nginx' })), 'approved', '不再问')
 })
+
+async function setPerm(body: Record<string, unknown>, verified = 0) {
+  const url = new URL('http://x/api/employees/e1/perm')
+  const m = match('POST', url.pathname)!
+  return (await m.r.h({ req: { headers: {}, socket: {} }, res: {}, url, params: m.params, body, sess: { verified, token: 't' } } as any)) as any
+}
+
+test('「权限」里直接开关：给上 / 收回；有在等的申请就一起标完成、告诉员工；只有本人能用的要验证本人', async () => {
+  // 员工先申请了 Codeup 令牌（前面的测试给过，先收回），主人没点卡片，直接在「权限」里打开
+  await setPerm({ kind: 'credential', id: 'k2', on: false })
+  await callTool(run, 'request_permission', { kind: 'credential', name: 'Codeup 令牌', why: '推代码' })
+  const card = lastCard()
+  assert.equal(card.card!.state, 'open')
+  const r = await setPerm({ kind: 'credential', id: 'k2', on: true })
+  assert.ok(r.emp.creds.includes('k2'))
+  assert.equal(r.told, true)
+  assert.equal(listMessages(run.sid).find((m) => m.id === card.id)!.card!.state, 'done', '申请卡片标完成')
+  // 收回
+  const r2 = await setPerm({ kind: 'credential', id: 'k2', on: false })
+  assert.ok(!r2.emp.creds.includes('k2'))
+  // 只有本人能用的：没验证不行，验证了打开并改成员工可用（前面的测试可能已经改过，先设回只有本人能用）
+  db.put('credentials', { ...db.get<any>('credentials', 'k3'), aiAllowed: false })
+  await setPerm({ kind: 'credential', id: 'k3', on: false })
+  await assert.rejects(setPerm({ kind: 'credential', id: 'k3', on: true }), (e: any) => e.code === 'VERIFY')
+  const r3 = await setPerm({ kind: 'credential', id: 'k3', on: true }, Date.now())
+  assert.ok(r3.emp.creds.includes('k3'))
+  assert.equal(db.get<any>('credentials', 'k3').aiAllowed, true)
+  // 域名
+  const r4 = await setPerm({ kind: 'domain', id: 'd1', on: true })
+  assert.ok(r4.emp.dns.includes('d1'))
+})

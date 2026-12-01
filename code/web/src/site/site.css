@@ -173,7 +173,7 @@
   .phone .m { animation: none; opacity: 1; }
 }
 
-/* ================= 手机（2026-11-28 主人截图：顶栏字竖着、手机图出界、表格挤、命令被截）================= */
+/* ================= 手机（顶栏字竖着、手机图出界、表格挤、命令被截）================= */
 .site-btn { white-space: nowrap; flex: none; }
 .site-lang-wrap { position: relative; display: inline-flex; align-items: center; flex: none; }
 .site-lang-ico { display: none; }

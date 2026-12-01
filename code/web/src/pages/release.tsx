@@ -1,4 +1,4 @@
-// 发布（照 KidLock「研发 → 发布」）：看板（每个项目一张卡、每个环境一行）→ 项目的发布页（每个环境一张卡：线上版本、最近一次、发到哪、发布 / 回滚）
+// 发布：看板（每个项目一张卡、每个环境一行）→ 项目的发布页（每个环境一张卡：线上版本、最近一次、发到哪、发布 / 回滚）
 // → 发布 / 回滚弹窗（这次带上哪些提交、说明）→ 发布详情（步骤时间线、失败原因、输出）。员工能发的它也能发，发生产照旧要你验证本人。
 import { useEffect, useState } from 'react'
 import type { BuildComp, Deploy, LiveRelease, PkgPlatform, ReleaseStep, Server, Workspace } from '../types'
@@ -24,7 +24,7 @@ const compText = (b: BuildComp) => `${KIND[b.kind] ?? b.kind} · ${b.where === '
 const buildText = (w: Workspace) => { const l = w.builds ?? []; return !l.length ? '不编译 · 直接跑部署命令' : l.length === 1 ? compText(l[0]) : `${l.length} 个编译组件：${l.map((b) => b.name).join('、')}` }
 /** 这个环境发哪个组件（不编译 / 没选清楚 = undefined） */
 const compOfDeploy = (w: Workspace, d: Deploy) => (d.build === 'none' ? undefined : d.build ? w.builds?.find((x) => x.id === d.build) : w.builds?.length === 1 ? w.builds[0] : undefined)
-// 仓库地址只留最后两段（AI/opero-yima）：Codeup 前面那串组织编号太长，看不出是什么
+// 仓库地址只留最后两段（team/myapp）：Codeup 前面那串组织编号太长，看不出是什么
 const repoShort = (u: string) => u.replace(/^https?:\/\/[^/]+\//, '').replace(/\.git$/, '').split('/').slice(-2).join('/')
 
 const PROD = /生产|正式|線上|线上|prod|production|live/i
@@ -38,7 +38,7 @@ function envLabel(d: Deploy, servers: Server[]) {
 const releasesOf = (list: LiveRelease[], wid: string, did?: string) => list.filter((r) => r.ws === wid && (!did || r.target === did)).sort((a, b) => b.started - a.started)
 
 // ======================= 看板 =======================
-/** 「项目」页（项目和发布合在一起，2026-11-27 主人定的）：上面发布概况，中间每个项目一张卡（各环境线上是哪个版本、最近一次发布），下面全部发布记录。
+/** 「项目」页（项目和发布合在一起）：上面发布概况，中间每个项目一张卡（各环境线上是哪个版本、最近一次发布），下面全部发布记录。
  *  点卡片进项目页，发布是项目页最上面一块（ReleaseSection）。旧的 releases 路由在 pages/index.tsx 里转过来 */
 export function ProjectsPage({ nav }: PageProps) {
   const list = useStore((s) => s.liveReleases)
@@ -142,7 +142,7 @@ function HistoryTable({ rows, nav, wss }: { rows: LiveRelease[]; nav: Nav; wss?:
 
 // ======================= 一个项目的发布 =======================
 // ======================= 项目页最上面的「发布」 =======================
-// 2026-11-28 主人定的（docs/规范/界面.md 原则 11–14）：按端分开（Web / 安卓 / iPhone…，系统自己认，不让人填），
+// 按 docs/规范/界面.md 原则 11–14：按端分开（Web / 安卓 / iPhone…，系统自己认，不让人填），
 // 每个端一个选项卡：它的环境（线上版本、发布、回滚）、最近 3 条发布（日期、端、版本号）、它的安装包。编译、环境怎么配都交给员工，这里不摆。
 type Plat = 'web' | PkgPlatform
 const PLAT_ORDER: Plat[] = ['web', 'android', 'ios', 'mac', 'windows', 'linux']

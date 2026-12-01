@@ -11,7 +11,7 @@ const v = await import('./version.ts')
 after(() => fs.rmSync(process.env.OPERO_DATA!, { recursive: true, force: true }))
 
 test('产物文件名', () => {
-  assert.equal(v.fromFileName('opero-yima-0.30.0.tgz'), '0.30.0')
+  assert.equal(v.fromFileName('myapp-0.30.0.tgz'), '0.30.0')
   assert.equal(v.fromFileName('app-release-1.2.3.apk'), '1.2.3')
   assert.equal(v.fromFileName('MyApp_v2.0.1-beta.2.msix'), '2.0.1-beta.2')
   assert.equal(v.fromFileName('Opero-1.4.0-arm64.dmg'), '1.4.0')

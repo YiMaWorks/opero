@@ -142,7 +142,8 @@ fun LoginScreen(notice: String?, onDone: () -> Unit) {
                     Field(server, { server = it }, t("地址"), t("https://opero.你的域名 或 http://服务器IP:7300"), KeyboardType.Uri, next)
                 }
                 Step.ACCOUNT, Step.PAIR, Step.MFA -> {
-                    ServerRow(base) { go(Step.SERVER) }
+                    // 地址打包进 App 的：只显示连的是哪，不能换
+                    ServerRow(base, if (BuildConfig.DEFAULT_SERVER.isEmpty()) ({ go(Step.SERVER) }) else null)
                     when (step) {
                         Step.ACCOUNT -> {
                             Field(email, { email = it }, t("账号（邮箱）"), null, KeyboardType.Email, next, last = false)
@@ -186,7 +187,7 @@ fun LoginScreen(notice: String?, onDone: () -> Unit) {
 }
 
 @Composable
-private fun ServerRow(base: String?, onChange: () -> Unit) {
+private fun ServerRow(base: String?, onChange: (() -> Unit)?) {
     val c = Opero.colors
     Row(
         Modifier.fillMaxWidth().background(c.panel, RoundedCornerShape(10.dp)).padding(start = 14.dp, end = 4.dp),
@@ -196,7 +197,7 @@ private fun ServerRow(base: String?, onChange: () -> Unit) {
             Text(t("你的 Opero"), color = c.faint, fontSize = 12.sp)
             Text(base?.let { Uri.parse(it).host ?: it } ?: "", color = c.text, fontSize = 15.sp, maxLines = 1)
         }
-        TextButton(onClick = onChange) { Text(t("换一个"), color = c.primary) }
+        if (onChange != null) TextButton(onClick = onChange) { Text(t("换一个"), color = c.primary) }
     }
 }
 

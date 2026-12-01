@@ -128,6 +128,9 @@ class WebPage(val key: String, private var route: String, private val embed: Boo
     fun webView(ctx: Context, dark: Boolean): WebView {
         view?.let { (it.parent as? ViewGroup)?.removeView(it); return it }
         val w = WebView(ctx).apply {
+            // 一定要铺满：不设的话放进 Compose 是「高度跟内容走」，WebView 把视口高度算成内容高度，
+            // 网页的 height: 100% 塌成 0（会话列表没了、底部页签跑到最上面）
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false

@@ -10,7 +10,7 @@ import type { Employee, Workspace } from './types.ts'
 
 const on = (w: Workspace) => ({ host: w.server, cwd: w.dir })
 const withCred = (w: Workspace) => ({ ...on(w), cred: w.credential, timeoutMs: 180_000 })
-// 项目一定自动同步（2026-11-28 主人定的标准：多端一起用才不出问题），不再有开关；老数据里的 autoSync: false 也不管
+// 项目一定自动同步（多端一起用才不出问题），不再有开关；老数据里的 autoSync: false 也不管
 export const autoOn = (w?: Workspace) => !!w
 
 /** 派活前同步；返回要告诉员工的话（没事返回空）。员工设了自己的分支就先切过去（没有就从主分支拉一个），没设就切回主分支 */
@@ -62,7 +62,7 @@ export async function preSync(w: Workspace, emp?: Employee): Promise<string> {
 
 /** 干完提交推送；返回给聊天看的一句话（没东西可提交 / 推送就返回空） */
 export async function postSync(w: Workspace, emp: Employee, o: { ok: boolean; stopped: boolean; ask: string }): Promise<string> {
-  // 停下的也提交推送（标「[未完成]」），和 KidLock 一样：远端随时是最新，做了一半的也不丢
+  // 停下的也提交推送（标「[未完成]」）：远端随时是最新，做了一半的也不丢
   if (!autoOn(w)) return ''
   // 项目根本没拉下来：没什么可提交的（开工时已经告诉过主人和员工）
   if ((await git(['rev-parse', '--git-dir'], on(w)).catch(() => ({ code: 1, out: '' }))).code !== 0) return ''

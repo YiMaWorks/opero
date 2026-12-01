@@ -41,6 +41,7 @@ cd ../server && npm install && npm start         # http://127.0.0.1:7300，数�
 | `OPERO_WEB` | `<仓库>/code/web/dist` | 网页 |
 | `OPERO_AI_USER` | 空 | 执行器用哪个系统用户跑（安装脚本建 `opero-ai`） |
 | `OPERO_URL` | 空 | 对外地址（配了域名填上） |
+| `OPERO_TRUST_PROXY` | 空 | 反向代理不在本机时（比如 Docker 里的 nginx 容器），填它的地址或前缀（`172.18.0.5`、`172.18.`），逗号分隔：只有从这些地址（和本机）连进来的，`X-Forwarded-For` 才算数（登录、配对码限流按它） |
 | `OPERO_CLAUDE_BIN` / `OPERO_CODEX_BIN` | claude / codex | 执行器命令（在 AI 用户的登录 shell 里找） |
 | `OPERO_MAX_TURNS` | 200 | Claude Code 每轮最多多少步 |
 

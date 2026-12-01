@@ -231,6 +231,11 @@ export function newRecovery(): string[] {
 // ---------- 密码登录后、还要输码的那一步：票 5 分钟、最多错 5 次 ----------
 const tickets = new Map<string, { exp: number; fails: number }>()
 export function newTicket() { const t = b64u(crypto.randomBytes(24)); tickets.set(t, { exp: Date.now() + 5 * 60_000, fails: 0 }); return t }
+/** 票还有效（没过期、没用掉）：先查它再核对验证码，不然没有密码的人拿个假票也能把动态码 / 恢复码消耗掉 */
+export function peekTicket(t: string) {
+  const v = tickets.get(t)
+  if (!v || v.exp < Date.now()) { tickets.delete(t); throw new Error('登录过期了，重新输密码') }
+}
 export function useTicket(t: string, ok: boolean): boolean {
   const v = tickets.get(t)
   if (!v || v.exp < Date.now()) { tickets.delete(t); throw new Error('登录过期了，重新输密码') }

@@ -6,6 +6,7 @@
 // 云效：用 Codeup 仓库那个组织，「一键生成流水线」按模板建 / 改 YAML；跑的时候带分支，轮询状态，拿产物下载地址。
 // GitHub：把工作流文件 .github/workflows/opero-build-<组件>.yml 提交进仓库（用项目的令牌，要有 workflow 权限），workflow_dispatch 触发，产物是 zip。
 // 自己的服务器：在那台上拉一份干净的代码跑同一个脚本，out/ 打成 tgz 经 Opero 拿回来。
+import { publicBase } from './packages.ts'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -206,6 +207,9 @@ if [ ! -x "$SDKM" ]; then
   (cd /tmp/op-clt && unzip -q -o clt.zip) && rm -rf "$ANDROID_HOME/cmdline-tools/latest" && mv /tmp/op-clt/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
 fi
 yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+# 打包进 App 的 Opero 地址：在谁的 Opero 里编就连谁。Opero 本地编译时传 OPERO_SERVER；打包工具（云效、GitLab、Jenkins、GitHub）从传产物的地址推出来
+if [ -z "\${OPERO_SERVER:-}" ] && [ -n "\${OPERO_UPLOAD:-}" ]; then OPERO_SERVER="\${OPERO_UPLOAD%%/api/build-upload/*}"; fi
+export OPERO_SERVER="\${OPERO_SERVER:-}"
 cd ${sh(dir)}
 echo "sdk.dir=$ANDROID_HOME" > local.properties
 ${GRADLE_DIST}
@@ -643,14 +647,29 @@ async function runLocal(w: Workspace, b: BuildComp, rid: string, sha: string, di
   const co = f.code === 0 ? await git(['-C', src, 'checkout', '-q', 'FETCH_HEAD'], { host: h, timeoutMs: 120_000 }) : f
   if (co.code !== 0) throw new Error(`拉代码失败：${co.out.slice(-300)}`)
   step(`在 ${sv.name} 上编`)
-  const r = await execOnEnv(sv, script(b, codeOf(w, b)), { OPERO_RELEASE: rid }, 60 * 60_000, src)
+  // OPERO_SERVER：这套 Opero 的外网地址（安卓 App 打包进去，在谁的 Opero 里编就连谁；没配外网地址用主人打开 Opero 的地址）
+  const server = publicBase()
+  const env = { OPERO_RELEASE: rid, ...(server ? { OPERO_SERVER: server } : {}) }
+  // Opero 这台：编译脚本是员工能改的（仓库里的），用 AI 账号跑，碰不到 Opero 的数据（保险箱、库）；缓存放工作目录里。
+  // 别的服务器照旧（经 Agent 以 root 跑：员工在那些机器上本来就能经确认以 root 跑命令，模板也可能要 root 装东西）
+  const asAi = sv.id === 'local' && !!cfg.aiUser
+  const r = asAi
+    ? await hosts.runAiOn(hosts.LOCAL, 'bash', ['-c', script(b, codeOf(w, b))], { env: { ...env, OPERO_CACHE: path.posix.join(hosts.workRoot(h), '.build-cache') }, cwd: src, timeoutMs: 60 * 60_000 })
+    : await execOnEnv(sv, script(b, codeOf(w, b)), env, 60 * 60_000, src)
   fs.writeFileSync(path.join(dir, 'BUILD.log'), r.out.slice(-200_000))
   if (r.code !== 0) throw new Error(`编译失败（退出码 ${r.code}）：\n${failLog(r.out) || r.out.slice(-600)}`)
   const tgz = path.posix.join(base, 'out.tgz')
-  const pk = await execOnEnv(sv, `tar czf ${q(tgz)} -C ${q(path.posix.join(src, 'out'))} .`, {}, 10 * 60_000)
+  const pack = `rm -f ${q(tgz)} && tar czf ${q(tgz)} -C ${q(path.posix.join(src, 'out'))} . && chmod g+r ${q(tgz)}`
+  const pk = asAi ? await hosts.runAiOn(hosts.LOCAL, 'bash', ['-c', pack], { cwd: src, timeoutMs: 10 * 60_000 }) : await execOnEnv(sv, pack, {}, 10 * 60_000)
   if (pk.code !== 0) throw new Error(`打包产物失败：${pk.out.slice(-200)}`)
   const local = path.join(dir, 'out.tgz')
-  if (sv.id === 'local') fs.copyFileSync(tgz, local)
+  if (sv.id === 'local') {
+    // 编译目录员工能写：产物必须是普通文件（不能是指向别处的符号链接），打开时也不跟链接
+    const st = fs.lstatSync(tgz)
+    if (!st.isFile()) throw new Error('产物不是普通文件（out.tgz 是符号链接？），不拿')
+    const fd = fs.openSync(tgz, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+    try { fs.writeFileSync(local, fs.readFileSync(fd)) } finally { fs.closeSync(fd) }
+  }
   else {
     const key = crypto.randomBytes(16).toString('hex')
     expectBlob(key, sv.id, local)

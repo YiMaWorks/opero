@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 外壳界面文字（生成：见 docs/交接.md 第八十一轮）；网页里的文字在 code/web/src/i18n -->
+<!-- 外壳界面文字；网页里的文字在 code/web/src/i18n -->
 <resources>
     <string name="locked">Opero est verrouillé</string>
     <string name="unlock">Déverrouiller</string>

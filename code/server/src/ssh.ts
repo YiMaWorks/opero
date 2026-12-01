@@ -167,21 +167,40 @@ export function startHealthLoop() {
 }
 
 // ---------- 只读命令判断（认不出的一律当写） ----------
-const RO = /^(cat|head|tail|less|grep|egrep|zgrep|zcat|ls|ll|df|du|free|uptime|uname|whoami|id|hostname|date|ps|top|pgrep|ss|netstat|lsof|ip|ifconfig|ping|dig|nslookup|curl|wget|journalctl|systemctl|docker|nginx|stat|file|wc|sort|uniq|awk|sed|cut|tr|find|which|env|printenv|echo|pwd|nproc|lscpu|lsblk|mount|vmstat|iostat|dmesg|last|w|who|git|tree|md5sum|sha256sum|jq|crontab|kubectl)\b/
+// 只读的才不用确认，所以宁可错当成写：白名单里的命令，再按子命令 / 参数排除会改东西的用法。
+// （env 不在名单里：env 后面能跟任意命令；换行、分号、&、反引号、$()、重定向一律当写）
+const RO = /^(cat|head|tail|less|grep|egrep|zgrep|zcat|ls|ll|df|du|free|uptime|uname|whoami|id|hostname|date|ps|top|pgrep|ss|netstat|lsof|ip|ifconfig|ping|dig|nslookup|curl|wget|journalctl|systemctl|docker|nginx|stat|file|wc|sort|uniq|awk|sed|cut|tr|find|which|printenv|echo|pwd|nproc|lscpu|lsblk|mount|vmstat|iostat|dmesg|last|w|who|git|tree|md5sum|sha256sum|jq|crontab|kubectl)\b/
 const WRITE_SUB: [RegExp, RegExp][] = [
-  [/^systemctl\b/, /^systemctl\s+(status|is-active|is-enabled|list-units|list-timers|show|cat)\b/],
+  [/^systemctl\b/, /^systemctl\s+(status|is-active|is-enabled|is-failed|list-units|list-timers|list-unit-files|show|cat)\b/],
   [/^docker\b/, /^docker\s+(ps|logs|images|inspect|stats|top|version|info)\b/],
   [/^nginx\b/, /^nginx\s+-(t|T|v|V)\b/],
-  [/^git\b/, /^git\s+(status|log|diff|show|branch|remote|rev-parse|describe|blame|ls-files)\b/],
+  // git：只认看的子命令；branch 只认列出来，remote 只认 -v / show / get-url
+  [/^git\b/, /^git\s+(status|log|diff|show|rev-parse|describe|blame|ls-files|shortlog|branch|remote(\s+(-v|show|get-url)\b.*)?$)/],
+  [/^git\s+branch\b/, /^git\s+branch(?!.*\s(-[a-zA-Z]*[dDmMcCfu]\b|--(delete|move|copy|force|set-upstream-to|set-upstream|unset-upstream|edit-description)\b))(?!\s+[^-\s])/],
+  [/^git\s+remote\b/, /^git\s+remote(\s+(-v|show|get-url)\b.*)?$/],
   [/^crontab\b/, /^crontab\s+-l\b/],
   [/^kubectl\b/, /^kubectl\s+(get|describe|logs|top|version)\b/],
-  [/^(curl|wget)\b/, /^(curl|wget)\s(?!.*\s-(X|d|F|T|-data|-upload|-request|O|o)\b)/],
-  [/^(sed)\b/, /^sed\s(?!.*\s-i)/],
-  [/^find\b/, /^find\s(?!.*\s-(delete|exec|execdir|ok)\b)/],
+  [/^curl\b/, /^curl(?!.*\s(-[a-zA-Z]*[XdFTOoK]\b|--(data|data-\w+|form|upload-file|request|output|remote-name|config|create-dirs|json)\b))/],
+  // wget 不带参数会把文件存到当前目录：只认输出到屏幕 / --spider 的用法
+  [/^wget\b/, /^wget(?=.*(\s-[a-zA-Z]*O\s*-(\s|$)|--spider|--output-document=-))(?!.*--(post-data|post-file|body-data|method)\b)/],
+  // sed：不许 -i，也不许 w（写文件）、e（跑命令）这类命令
+  [/^sed\b/, /^sed(?!.*(\s-[a-zA-Z]*i|--in-place))(?!.*([/;'"{}\s\d$]|^)(w|W|e)(\s|'|"|$))/],
+  [/^awk\b/, /^awk(?!.*\b(system|close)\s*\()(?!.*\|\s*getline)/],
+  [/^find\b/, /^find(?!.*\s-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)\b)/],
+  [/^sort\b/, /^sort(?!.*\s(-[a-zA-Z]*o\b|--output\b))/],
+  [/^date\b/, /^date(?!.*\s(-[a-zA-Z]*s\b|--set\b))/],
+  [/^hostname\b/, /^hostname(\s+-[a-zA-Z]+)*\s*$/],
+  [/^mount\b/, /^mount(\s+(-l|-v))*\s*$/],
+  [/^ip\b/, /^ip(?!.*\b(add|del|delete|change|replace|set|flush|append|prepend|save|restore|exec)\b)/],
+  [/^ifconfig\b/, /^ifconfig(\s+-a)?(\s+[\w.:-]+)?\s*$/],
+  [/^dmesg\b/, /^dmesg(?!.*\s(-[a-zA-Z]*[cCD]\b|--(clear|read-clear|console-off|console-level)\b))/],
+  [/^journalctl\b/, /^journalctl(?!.*--(vacuum-\w+|rotate|flush|sync|relinquish-var|setup-keys|update-catalog))/],
+  [/^ss\b/, /^ss(?!.*\s(-[a-zA-Z]*K\b|--kill\b))/],
+  [/^top\b/, /^top\s+.*-b\b/],
 ]
 export function isReadOnly(cmd: string): boolean {
   const c = cmd.trim()
-  if (!c || /[;&`]|\$\(|>|\|\s*(sh|bash|zsh|sudo|tee|xargs)\b|\bsudo\b/.test(c)) return false
+  if (!c || /[;&`\n\r]|\$\(|>|\|\s*(sh|bash|zsh|sudo|tee|xargs|env|python3?|perl|ruby|node)\b|\bsudo\b/.test(c)) return false
   return c.split('|').every((part) => {
     const p = part.trim()
     if (!RO.test(p)) return false
@@ -223,7 +242,7 @@ function dangerousRm(raw: string): string {
   }
   return ''
 }
-/** 灾难性命令（照 KidLock）：员工自己的终端里遇到直接拒绝、把原因告诉它，不弹卡片问主人（主人也不在这里批）。
+/** 灾难性命令：员工自己的终端里遇到直接拒绝、把原因告诉它，不弹卡片问主人（主人也不在这里批）。
  *  别的命令都直接跑：员工是没有 root 的 AI 用户，系统目录它本来就改不了；内存 / CPU 有看守兜底 */
 const CATASTROPHIC_RULES: [RegExp, string][] = [
   [/\brm\s+(-[a-zA-Z]*\s+)*-[a-zA-Z]*[rR][a-zA-Z]*\s+(-[a-zA-Z]+\s+)*("|')?(\/|\/\*|~|~\/|\$HOME|\$\{HOME\}|\*)("|')?(\s|$|;|&|\|)/, '会删掉根目录 / 家目录下的全部东西'],

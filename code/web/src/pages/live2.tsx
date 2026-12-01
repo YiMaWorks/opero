@@ -174,7 +174,7 @@ export function LiveIssuePage({ params, nav }: PageProps) {
   const [fixer, setFixer] = useState('')
   if (!i) return <div className="page"><PageHeader title="问题" {...headNav(nav)} /><Empty>找不到</Empty></div>
   const act = (action: string, msg: string) => call('POST', `/api/issues/${i.id}/action`, { action, fixer: fixer || undefined }, msg)
-  const who = (id?: string) => emps.find((e) => e.id === id)?.name ?? '—'
+  const who = (id?: string) => (id === 'web' ? '网页（自己报的）' : emps.find((e) => e.id === id)?.name ?? '—')
   return (
     <div className="page">
       <PageHeader title="问题" sub={SEV[i.severity]} {...headNav(nav)} />
@@ -286,7 +286,7 @@ export function WorkspaceAutoSections({ w, nav }: { w: Workspace; nav?: PageProp
   return (
     <>
       {nav && (
-        <AskBar nav={nav} emp={projEmp} title="编译、发布交给员工配" placeholder="比如：加一个测试环境，发到 aws-dev 的 /srv/shop"
+        <AskBar nav={nav} emp={projEmp} title="编译、发布交给员工配" placeholder="比如：加一个测试环境，发到 dev-1 的 /srv/shop"
           context={`（在项目「${w.name}」的设置页说的：编译 / 发布 / 流水线你自己配，先 setup_info 看现场；缺 key 用 request_credential 找我）`}
           suggestions={[
             { label: '把编译和发布配好', text: '把这个项目的编译和发布配好：已有流水线或部署脚本就照着配，没有就自己建，试编通过、建好发布目标后告诉我' },

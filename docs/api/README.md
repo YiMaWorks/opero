@@ -118,6 +118,20 @@ App 没提供 `open` 时（老外壳 / 浏览器里），网页在自己里面�
 - 各端看到图片 / 文件都要给：**看大图**（左右翻同一会话里的图）、**下载 / 存到相册**、**系统分享**（发微信等）、**转给员工**（上面的 forward）；网页的做法见 `code/web/src/components/FileView.tsx`。
 - 取文件和别的主人接口一样要登录：原生带 `Authorization: Bearer <会话令牌>`（网页里的 `<img>` 用 cookie）。图片原图直接返回，自己缩略。
 
+## App 自动更新（server 0.42.0）
+
+自己打包的 App（包名、Opero 地址在打包时定，见 `docs/android/自己打包.md`）带设备令牌问：
+
+| 做什么 | 接口 |
+|---|---|
+| 有没有新版本 | `GET /api/app/update?platform=android&appId=<包名>&build=<versionCode>&version=<versionName>` → 有：`{ versionCode, versionName, url, sha256, size, must: false, notes, channel }`；没有：`{ versionCode: 0, channel? }` |
+| 下新版本 | `GET <url>`（相对地址，拼上 Opero 地址；`api/app/update/file?id=<安装包格子>`），回 `application/vnd.android.package-archive`、附件 |
+
+- 找包：所有项目的安装包里 `platform` 一样、**包名一样**（`AppPackage.appId`）的格子；同一个包名几个项目都有就挑编译号最大的。
+- 跟测试还是正式（`Device.channel`）：这次带来的 `build` 正好是哪一格现在的编译号就是哪一格（两格一样算正式）；对不上沿用上次记的；第一次默认正式，没有正式就测试。
+- 只有那一格的编译号比 `build` 大才回新版本。`notes` 是安装包的备注。
+- 包名、编译号、版本名：存 apk 进安装包时 Opero 自己从包里读（`apkinfo.ts`，解析 `AndroidManifest.xml`，不用 aapt2）；读不到的格子不参与自动更新。
+
 ## 网络出口（server 0.31.0）
 
 Opero 自己往外连（收发邮件、提醒渠道、AI Key、生图、DNS、流水线、代码平台的接口）时，按域名经某台 Agent 出去。规则 `EgressRule`（`code/server/src/egress.ts`）：`{ id, host, via: 服务器 id | 'direct', lan?, note?, at, by?, test?: { ok, ms?, err?, at, port } }`，最具体的生效，写域名也管子域名。

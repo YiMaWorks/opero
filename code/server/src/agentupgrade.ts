@@ -1,4 +1,4 @@
-// Agent 自动升级（照 KidLock 的做法，2026-11-28 主人定的）：Agent 比 Opero 旧，就挑那台空闲的时候自己升，不用人点「升级 Agent」。
+// Agent 自动升级：Agent 比 Opero 旧，就挑那台空闲的时候自己升，不用人点「升级 Agent」。
 //   空闲 = 那台上没有员工在干活、没有正在发到那台的发布；不空就等下一轮再看（两分钟一次）。
 //   升级跟手动点一样：在那台另起一个 systemd 单元跑 opero update（Agent 重启也不会把它带走），程序从连着的这套 Opero 拿（同一个版本、不靠 GitHub）。
 //   每个版本试一次；15 分钟还没升上来算失败，一小时后再试。Opero 这台自己的 Agent 跟 Opero 一起升，不管。每台能关（server.autoUpgrade = false）。

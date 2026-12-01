@@ -36,7 +36,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const chown = (target: string) => { const c = spawn('chown', [`${AI_USER}:opero-work`, target]); c.on('error', () => {}) }
 
 fs.mkdirSync(DIR, { recursive: true, mode: 0o700 })
-fs.writeFileSync(ASKPASS, '#!/bin/sh\ncase "$1" in\n  Username*) printf "%s" "$OPERO_GIT_USER" ;;\n  *) printf "%s" "$OPERO_GIT_PASS" ;;\nesac\n', { mode: 0o700 })
+// 只把令牌交给允许的主机（OPERO_GIT_HOSTS，Opero 传过来）：员工改了远端地址也拿不到。和 server/src/git.ts 的 ASKPASS_SH 一样
+fs.writeFileSync(ASKPASS, "#!/bin/sh\n# 只把令牌交给允许的主机（OPERO_GIT_HOSTS，逗号分隔）：员工改了仓库的远端地址也拿不到\nh=$(printf '%s' \"$1\" | sed -n \"s#^[^']*'[A-Za-z0-9+.-]*://\\([^@/']*@\\)\\{0,1\\}\\([^/:']*\\).*#\\2#p\" | tr 'A-Z' 'a-z')\ncase \",$OPERO_GIT_HOSTS,\" in *\",$h,\"*) [ -n \"$h\" ] || exit 1 ;; *) exit 1 ;; esac\ncase \"$1\" in\n  Username*) printf \"%s\" \"$OPERO_GIT_USER\" ;;\n  *) printf \"%s\" \"$OPERO_GIT_PASS\" ;;\nesac\n", { mode: 0o700 })
 
 // ---------- 这台 Agent 自己的密钥（指纹）：私钥不出这台机器，Opero 按指纹认它 ----------
 const ID_FILE = path.join(DIR, 'id_ed25519.pem')

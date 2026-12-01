@@ -53,6 +53,8 @@ export function register(b: { token?: string; machineId?: string; hostname?: str
   return { key, serverId: sv.id, name: sv.name, serverPub: keys.SERVER_PUB, serverFp: keys.SERVER_FP }
 }
 
+const PENDING_MAX = 10
+const PENDING_PER_IP = 3
 /** 按指纹认 Agent（每个请求都签名）：认识的就放行；不认识的记成「待接入」等你在网页上核对指纹后接受 */
 export function authSigned(h: Record<string, string | string[] | undefined>, method: string, url: string, body: Buffer, ip: string):
   { ok: true; serverId: string } | { ok: false; status: number; code: string; msg: string } {
@@ -67,6 +69,12 @@ export function authSigned(h: Record<string, string | string[] | undefined>, met
   if (sv?.via === 'rejected') return { ok: false, status: 401, code: 'REJECTED', msg: '主人拒绝了这台机器接入' }
   if (sv && sv.via !== 'pending') return { ok: false, status: 401, code: 'AGENT', msg: '这台的 Agent 已被移除：在 Opero 网页「应用 → 服务器 → 接入」重新生成命令再跑一次' }
   if (!sv) {
+    // 不带令牌谁都能来登记「待接入」：限数量，免得被刷屏（24 小时没再来的清掉；总共最多 10 台、同一个 IP 最多 3 台）
+    const now = Date.now()
+    for (const x of all<Server>('servers')) if (x.via === 'pending' && now - (x.lastSeen ?? 0) > 24 * 3600_000) { del('servers', x.id); emit({ t: 'del', coll: 'servers', id: x.id }) }
+    const pendings = all<Server>('servers').filter((x) => x.via === 'pending')
+    if (pendings.length >= PENDING_MAX) return { ok: false, status: 429, code: 'PENDING_FULL', msg: '等主人接受的机器已经太多了：先在 Opero 网页「应用 → 服务器和 Agent」里接受或拒绝，或者用带令牌的安装命令' }
+    if (pendings.filter((x) => x.ip === ip).length >= PENDING_PER_IP) return { ok: false, status: 429, code: 'PENDING_FULL', msg: '这个地址来的待接入机器太多了：先在 Opero 网页里处理，或者用带令牌的安装命令' }
     const pending: Server = {
       id: uid('sv'), name: String(h['x-opero-host'] ?? ip ?? 'server').slice(0, 40), ip, env: '测试', os: String(h['x-opero-os'] ?? ''), agent: 'Opero Agent',
       online: false, cpu: 0, mem: 0, disk: 0, services: [], logs: [], via: 'pending', agentPub: pub, agentFp: fp, machineId: String(h['x-opero-machine'] ?? '').slice(0, 80), lastSeen: Date.now(),

@@ -67,7 +67,7 @@ export function act(id: string, action: string, o: { by: string; fixer?: string;
   let next: Issue = { ...i, ...(o.note ? { note: o.note.slice(0, 500) } : {}) }
   if (action === 'fix') {
     const f = fixerOf(i, o.fixer)
-    if (!f) throw new Error('没有员工能修：先建一个用这个项目的员工')
+    if (!f) throw new Error(i.reporter === 'web' ? '这是网页自己报的错：在下面「谁来修」里挑一个员工（一般是做网页的那个）' : '没有员工能修：先建一个用这个项目的员工，或者在「谁来修」里挑一个')
     next = { ...next, status: 'fixing', fixer: f.id }
     runner.send(f.id, [
       `修这个线上问题（问题清单 ${i.id}）：${i.title}`,

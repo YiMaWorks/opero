@@ -5,17 +5,74 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { cfg } from './config.ts'
-import { get } from './db.ts'
+import { all, get } from './db.ts'
 import { getSecret, scrub } from './vault.ts'
 import * as agents from './agents.ts'
 import * as hosts from './hosts.ts'
 import type { Credential, Workspace } from './types.ts'
 
 const askpass = path.join(cfg.data, 'git-askpass.sh')
-fs.writeFileSync(askpass, '#!/bin/sh\ncase "$1" in\n  Username*) printf "%s" "$OPERO_GIT_USER" ;;\n  *) printf "%s" "$OPERO_GIT_PASS" ;;\nesac\n', { mode: 0o700 })
+/** 只把令牌交给允许的主机（OPERO_GIT_HOSTS）：git 要密码时会说要连哪台，员工把远端地址改成外面的也拿不到令牌。Agent 那边（agent.ts）有一份一样的 */
+export const ASKPASS_SH = "#!/bin/sh\n# 只把令牌交给允许的主机（OPERO_GIT_HOSTS，逗号分隔）：员工改了仓库的远端地址也拿不到\nh=$(printf '%s' \"$1\" | sed -n \"s#^[^']*'[A-Za-z0-9+.-]*://\\([^@/']*@\\)\\{0,1\\}\\([^/:']*\\).*#\\2#p\" | tr 'A-Z' 'a-z')\ncase \",$OPERO_GIT_HOSTS,\" in *\",$h,\"*) [ -n \"$h\" ] || exit 1 ;; *) exit 1 ;; esac\ncase \"$1\" in\n  Username*) printf \"%s\" \"$OPERO_GIT_USER\" ;;\n  *) printf \"%s\" \"$OPERO_GIT_PASS\" ;;\nesac\n"
+fs.writeFileSync(askpass, ASKPASS_SH, { mode: 0o700 })
 
 export const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
+// ---------- 在员工能写的仓库里跑 git 的防护（2026-12-01 安全审核）----------
+// Opero 以自己的账号（远程是 root）跑 git，仓库目录员工能写：钩子、fsmonitor、过滤器、ext:: 协议这些都能让 git 去执行员工写的程序。
+/** 每条 git 命令都带上：关掉钩子、fsmonitor、ext:: 协议、签名（会调外部程序） */
+export const SAFE_C = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never', '-c', 'commit.gpgSign=false', '-c', 'tag.gpgSign=false']
+/** 仓库配置里不许有的（-c 覆盖不了的那些）：引入别的配置、过滤器、外部 diff / merge 程序、改地址、代理和证书、凭证、编辑器 / 分页器 / ssh 命令 */
+export const RISKY_KEY = /^(include\.|includeif\.|filter\.|core\.(fsmonitor|hookspath|sshcommand|pager|editor|askpass|gitproxy)$|diff\.external$|diff\..+\.(textconv|command)$|merge\..+\.driver$|gpg\.|url\..+\.(insteadof|pushinsteadof)$|https?\.|remote\..+\.(proxy|pushurl|uploadpack|receivepack|vcs)$|uploadpack\.|receive\.|sequence\.editor$|credential\.|protocol\.|ssh\.)/i
+/** 这条 git 命令在哪个仓库里跑（-C 目录 > cwd）；clone / init / ls-remote 这类还没有仓库的不管 */
+function repoDirOf(args: string[], cwd?: string): string | undefined {
+  const i = args.indexOf('-C')
+  if (i >= 0 && args[i + 1]) return args[i + 1]
+  if (['clone', 'init', 'ls-remote'].includes(args.find((a) => !a.startsWith('-')) ?? '')) return undefined
+  return cwd
+}
+/** 把仓库配置里的危险设置删掉（用 git config --file 读写，不加载仓库、不跟 include，不会执行任何东西），删了记操作记录 */
+export async function sanitizeRepo(dir: string, host?: string): Promise<string[]> {
+  const local = hosts.isLocal(host)
+  // .git 可能是目录，也可能是写着 gitdir: 的文件（worktree / 子模块）
+  let cfgFile = path.posix.join(dir, '.git', 'config')
+  if (local) {
+    try {
+      const dotgit = path.join(dir, '.git')
+      if (fs.statSync(dotgit).isFile()) { const m = fs.readFileSync(dotgit, 'utf8').match(/^gitdir:\s*(.+)$/m); if (m) cfgFile = path.resolve(dir, m[1].trim(), 'config') }
+      if (!fs.existsSync(cfgFile)) return []
+    } catch { return [] }
+  }
+  const run = (a: string[]) => local ? new Promise<{ code: number; out: string }>((resolve) => {
+    const p = spawn('git', a, { env: { ...process.env as Record<string, string>, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }, stdio: ['ignore', 'pipe', 'pipe'] })
+    let out = ''
+    p.stdout.on('data', (b) => { out += b }); p.stderr.on('data', (b) => { out += b })
+    p.on('close', (code) => resolve({ code: code ?? -1, out })); p.on('error', (e) => resolve({ code: -1, out: String(e) }))
+  }) : agents.exec(host!, `git ${a.map(q).join(' ')}`, { cwd: '/', env: {}, timeoutMs: 30_000 })
+  if (!local) {
+    // 远程：.git 是文件的话读出真的目录
+    const r = await agents.exec(host!, `if [ -f ${q(path.posix.join(dir, '.git'))} ]; then sed -n 's/^gitdir:[[:space:]]*//p' ${q(path.posix.join(dir, '.git'))}; fi`, { cwd: dir, env: {}, timeoutMs: 15_000 })
+    const g = r.code === 0 ? r.out.trim() : ''
+    if (g) cfgFile = path.posix.join(g.startsWith('/') ? g : path.posix.join(dir, g), 'config')
+  }
+  const list = await run(['config', '--file', cfgFile, '--list', '--name-only'])
+  if (list.code !== 0) return []
+  const bad = [...new Set(list.out.split('\n').map((x) => x.trim()).filter((k) => k && RISKY_KEY.test(k)))]
+  for (const k of bad) await run(['config', '--file', cfgFile, '--unset-all', k])
+  if (bad.length) {
+    console.warn(`[git] ${dir} 的仓库配置里有不允许的设置，已删掉：${bad.join(', ')}`)
+    const { audit } = await import('./chat.ts')
+    audit({ via: 'Opero', action: 'git.sanitize', target: `${dir}：${bad.join(', ')}`.slice(0, 300), level: '危险', result: '成功', how: '仓库配置里会执行程序 / 改地址 / 走代理的设置，Opero 跑 git 之前删掉' })
+  }
+  return bad
+}
+
+/** 令牌能交给哪些主机：用这个凭证的项目配的仓库地址 + 这条命令里明写的仓库地址（都是主人配的；仓库里的 origin 员工能改，不算） */
+export function gitHosts(cred: string, args: string[]): string[] {
+  const hostOf = (u: string) => { const m = String(u).match(/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?([^/:?#]+)/i); return m ? m[1].toLowerCase() : '' }
+  const repos = all<Workspace>('workspaces').filter((w) => w.credential === cred).map((w) => w.repo)
+  return [...new Set([...repos, ...args].map(hostOf).filter(Boolean))]
+}
 /** user：临时换一个用户名（有的平台令牌配什么用户名都行，配错了退回 x-access-token 再试） */
 export async function git(args: string[], opts: { cwd?: string; cred?: string; timeoutMs?: number; host?: string; user?: string } = {}): Promise<{ code: number; out: string }> {
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' }
@@ -23,9 +80,12 @@ export async function git(args: string[], opts: { cwd?: string; cred?: string; t
   if (opts.cred) {
     const c = get<Credential>('credentials', opts.cred)
     secret = getSecret(opts.cred)
-    if (secret) Object.assign(env, { OPERO_GIT_USER: opts.user || c?.user || 'x-access-token', OPERO_GIT_PASS: secret })
+    if (secret) Object.assign(env, { OPERO_GIT_USER: opts.user || c?.user || 'x-access-token', OPERO_GIT_PASS: secret, OPERO_GIT_HOSTS: gitHosts(opts.cred, args).join(',') })
   }
-  const all = ['-c', 'safe.directory=*', '-c', 'credential.helper=', ...args]
+  // Opero 在员工能写的仓库里跑 git：先清掉仓库配置里会执行程序 / 改地址 / 走代理的设置，再用 -c 把能覆盖的都关掉
+  const repo = repoDirOf(args, opts.cwd)
+  if (repo) await sanitizeRepo(repo, opts.host)
+  const all = ['-c', 'safe.directory=*', '-c', 'credential.helper=', ...SAFE_C, ...args]
   if (!hosts.isLocal(opts.host)) {
     // Agent 看到 OPERO_GIT_PASS 会自己配 GIT_ASKPASS（它那台上的）
     const r = await agents.exec(opts.host!, `git ${all.map(q).join(' ')}`, { cwd: opts.cwd ?? '/', env, timeoutMs: opts.timeoutMs ?? 120_000 })

@@ -66,12 +66,18 @@ export function LiveLogin() {
   const [ticket, setTicket] = useState<string | null>(null)
   const [code, setCode] = useState('')
   const first = !!a.needOwner
+  // 一次性设置口令：安装时给的链接里带着（?setup=…），没带就让填（在服务器上运行 opero setup-link 拿）
+  const [setupTok, setSetupTok] = useState(() => new URLSearchParams(location.search).get('setup') ?? '')
+  const needTok = first && !!a.setupToken
   const go = async () => {
     if (!email.trim() || !pwd) { toast('账号和密码都要填'); return }
     if (first && pwd.length < 8) { toast('密码至少 8 位'); return }
+    if (needTok && !setupTok.trim()) { toast('要设置口令：用安装时给的链接打开，或者在服务器上运行 opero setup-link'); return }
     setBusy(true)
     try {
-      const r = await api<{ mfa?: boolean; ticket?: string }>('POST', first ? '/api/auth/setup' : '/api/auth/login', first ? { email: email.trim(), name: email.trim().split('@')[0] || '主人', password: pwd } : { email: email.trim(), password: pwd })
+      const r = await api<{ mfa?: boolean; ticket?: string }>('POST', first ? '/api/auth/setup' : '/api/auth/login', first ? { email: email.trim(), name: email.trim().split('@')[0] || '主人', password: pwd, setupToken: setupTok.trim() } : { email: email.trim(), password: pwd })
+      // 口令用过就作废：从地址栏拿掉
+      if (first && location.search.includes('setup=')) history.replaceState(null, '', location.pathname + location.hash)
       localStorage.setItem('opero.email', email.trim())
       if (r.mfa && r.ticket) { setTicket(r.ticket); return }
       await boot()
@@ -111,6 +117,11 @@ export function LiveLogin() {
             onKeyDown={(e) => e.key === 'Enter' && go()} />
         </Field>
         {first && <label className="nowrap sub"><input type="checkbox" checked={showPwd} onChange={(e) => setShowPwd(e.target.checked)} /> 显示密码（看清楚再创建）</label>}
+        {needTok && !new URLSearchParams(location.search).get('setup') && (
+          <Field label="设置口令" hint="为了安全，第一次设主人要用安装时给的链接打开；没有的话在服务器上运行 opero setup-link，把链接里 setup= 后面那串贴到这里">
+            <input value={setupTok} onChange={(e) => setSetupTok(e.target.value)} autoComplete="off" spellCheck={false} />
+          </Field>
+        )}
         <button className="btn primary block lg" onClick={go} disabled={busy}>{busy ? '稍等…' : first ? '创建并进入' : '登录'}</button>
         {!first && passkeySupported() && <button className="btn default block" onClick={withPasskey} disabled={busy}>用通行密钥登录</button>}
         {!first && <p className="hint center">忘了密码：在服务器上运行 <span className="mono">opero reset-password</span></p>}

@@ -1,6 +1,7 @@
 // 项目的安装包：每个项目按「端 × 渠道」分格（安卓-测试、安卓-正式、iPhone-正式…），每格只留最新一个，新的进来旧的删掉。
 // 包从三条路来：发布环境选「存进安装包」（编完签好自动放）、员工 package_upload（从它的目录传）、主人在网页上拖进来（苹果 / Windows 在本地打的包）。
 // 文件放在数据目录 packages/<项目>/<端>-<渠道>/ 里，不进仓库；下载要登录，或者用分享链接（带口令、默认 7 天过期，扫码装）。
+import { apkInfo } from './apkinfo.ts'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -34,8 +35,10 @@ export interface AppPackage {
   size: number
   sha256: string
   version?: string
-  /** 编译号（versionCode / CFBundleVersion…），知道就记 */
+  /** 编译号（versionCode / CFBundleVersion…），知道就记；安卓 apk 存的时候从包里读 */
   build?: string
+  /** 包名（安卓的 applicationId）：apk 存的时候从包里读；App 自动更新按它找自己的包（/api/app/update） */
+  appId?: string
   /** 哪个提交编的 */
   commit?: string
   /** 签过名没有：true / false；不知道（别处打好拖进来的）不写 */
@@ -82,10 +85,13 @@ export function store(w: Workspace, platform: Platform, channel: Channel, src: s
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const dst = path.join(dir, name)
   try { fs.renameSync(src, dst) } catch { fs.copyFileSync(src, dst); fs.rmSync(src, { force: true }) }
+  // apk：从包里读包名、编译号、版本名（不靠 aapt2）；给了的以给的为准
+  const apk = platform === 'android' ? apkInfo(dst) : undefined
   const old = get<AppPackage>('packages', idOf(w.id, platform, channel))
   const x: AppPackage = {
     id: idOf(w.id, platform, channel), ws: w.id, platform, channel, file: name, size: st.size, sha256,
-    version: (m.version || guessVersion(name) || '').slice(0, 60) || undefined, build: m.build?.slice(0, 30) || undefined, commit: m.commit?.slice(0, 40) || undefined,
+    version: (m.version || apk?.version || guessVersion(name) || '').slice(0, 60) || undefined, build: (m.build || apk?.build)?.slice(0, 30) || undefined, commit: m.commit?.slice(0, 40) || undefined,
+    appId: apk?.appId?.slice(0, 200) || undefined,
     signed: m.signed, note: m.note?.slice(0, 500) || undefined, by: m.by, at: Date.now(),
     // 分享链接换了包照样能用（还没过期的话）
     ...(old?.share && old.share.until > Date.now() ? { share: old.share } : {}),
@@ -122,16 +128,36 @@ export function byShare(token: string): AppPackage | undefined {
 }
 
 /** 把干活那台上的文件拿到 Opero 这台的临时文件（本机直接复制；别的服务器让 Agent 推上来）。员工传包、发文件都用它 */
+/** 员工给的本机文件路径：顺着符号链接找到真的文件，必须在工作目录（员工、项目的目录）里，不能在 Opero 的数据目录里 */
+export function safeWorkFile(file: string): string {
+  let real: string
+  try { real = fs.realpathSync(file) } catch { throw new Error('文件不存在或读不到') }
+  const inside = (dir: string) => { const d = path.resolve(dir); return real === d || real.startsWith(d + path.sep) }
+  // 必须在工作目录里；数据目录里只有工作目录那一块能用（默认工作目录就在数据目录下面），别的（保险箱、库、令牌）不行
+  if (!inside(cfg.work) || (inside(cfg.data) && !path.resolve(cfg.work).startsWith(path.resolve(cfg.data) + path.sep))) throw new Error('只能发员工工作目录里的文件（符号链接指到外面的也不行）')
+  return real
+}
 export async function pullFromHost(host: string, file: string, max = MAX): Promise<{ tmp: string; size: number }> {
   const tmpDir = path.join(cfg.data, 'tmp')
   fs.mkdirSync(tmpDir, { recursive: true, mode: 0o700 })
   const tmp = path.join(tmpDir, `pull-${crypto.randomBytes(8).toString('hex')}`)
   if (hosts.isLocal(host)) {
-    const st = fs.statSync(file)
-    if (!st.isFile()) throw new Error('不是文件')
-    if (st.size > max) throw new Error(`文件太大（最多 ${Math.round(max / 1048576)} MB）`)
-    fs.copyFileSync(file, tmp)
-    return { tmp, size: st.size }
+    // 员工给的路径可能是指向别处的符号链接（比如指向保险箱）：顺着链接找到真的文件，必须在工作目录里、不在数据目录里；
+    // 打开时不再跟链接（防止查完以后被换掉）
+    const real = safeWorkFile(file)
+    const fd = fs.openSync(real, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW)
+    try {
+      const st = fs.fstatSync(fd)
+      if (!st.isFile()) throw new Error('不是文件')
+      if (st.size > max) throw new Error(`文件太大（最多 ${Math.round(max / 1048576)} MB）`)
+      const out = fs.openSync(tmp, 'w', 0o600)
+      try {
+        const buf = Buffer.alloc(1 << 20)
+        let n: number
+        while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) fs.writeSync(out, buf, 0, n)
+      } finally { fs.closeSync(out) }
+      return { tmp, size: st.size }
+    } finally { fs.closeSync(fd) }
   }
   const sz = await hosts.runAiOn(host, 'stat', ['-c', '%s', file], { timeoutMs: 20_000 })
   const size = Number(sz.out.trim().split('\n').pop())

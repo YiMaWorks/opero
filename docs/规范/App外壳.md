@@ -1,6 +1,6 @@
 # App 外壳规范（安卓，v0.1，2026-11-22）
 
-> **2026-11-28 主人定（安卓 0.5.0 起）**：App 的界面就用网页的手机版，原生只做外壳（这份规范的做法）。2026-11-25 起试过把会话列表 / 聊天做成原生，两套界面要各写一遍，挪到了 `code/android/native-ui/`（不参与编译）。登录页是原生的（账号密码 / 配对码 / 两步验证），登录后用票整页打开网页。
+> **安卓 0.5.0 起**：App 的界面就用网页的手机版，原生只做外壳（这份规范的做法）。2026-11-25 起试过把会话列表 / 聊天做成原生，两套界面要各写一遍，挪到了 `code/android/native-ui/`（不参与编译）。登录页是原生的（账号密码 / 配对码 / 两步验证），登录后用票整页打开网页。
 >
 > 代码在 `code/android/`，网页那边是 `code/web/src/native.ts`。
 > 外壳做的：常驻推送 + 看门狗补取、严重告警追着响 + 「我知道了」、指纹解锁 / 验证本人 5 分钟、点通知直达、密钥库加密存令牌、App 内更新、edge-to-edge + 状态栏跟主题。
@@ -68,7 +68,7 @@
 | `GET /api/app/push?device=&after=&wait=25` | 长轮询：没新的就等最多 25 秒；后台存 24 小时 | `{items: [PushItem], last}`；没这台手机回 `404 {code: "DEVICE_NOT_FOUND"}` |
 | `DELETE /api/app/devices/<deviceId>` | 断开 | `{}` |
 | `POST /api/app/alarms/<编号>/ack` | 通知上点「我知道了」：不再响 | `{}` |
-| `GET /api/app/update?platform=android&build=` | 有没有新外壳 | `{versionCode, versionName, url, sha256, must, notes}` |
+| `GET /api/app/update?platform=android&appId=&build=&version=` | 有没有新版本（内置自动更新）：后台在安装包里找包名一样、跟这台手机同一渠道（测试 / 正式）的包，比 `build`（versionCode）新就回；`url` 下载时带设备令牌 | `{versionCode, versionName, url, sha256, must, notes}`；没有新的 `{versionCode: 0}` |
 
 设备令牌被作废（网页里断开了、改了密码）→ 任何接口回 `401 DEVICE` → 外壳清掉令牌，回原生登录页并说明。
 

@@ -12,7 +12,7 @@ import * as live from './live'
 
 export interface State {
   /** needOwner：装好后第一次打开，还没设主人；booting：正在从后台拉数据（只有真的一套有） */
-  auth: { loggedIn: boolean; setupDone: boolean; needOwner?: boolean; booting?: boolean; error?: string }
+  auth: { loggedIn: boolean; setupDone: boolean; needOwner?: boolean; booting?: boolean; error?: string; /** 第一次设主人要一次性口令（不是在服务器本机直接打开的） */ setupToken?: boolean }
   /** 真的一套：版本、AI 是不是跑在单独的系统用户下 */
   instance?: { version: string; isolated: boolean; aiUser: string }
   me: User // 单用户：只有主人

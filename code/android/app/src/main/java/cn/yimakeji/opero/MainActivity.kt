@@ -141,7 +141,12 @@ class MainActivity : FragmentActivity(), WebEnv {
         if (loggedIn) { PushService.start(this); checkUpdate() }
     }
 
-    override fun onStart() { super.onStart(); AppLock.onStart() }
+    override fun onStart() {
+        super.onStart()
+        AppLock.onStart()
+        // App 一直开着：回到前台、离上次检查超过 6 小时就再问一次有没有新版
+        if (loggedIn && System.currentTimeMillis() - lastUpdateCheck > 6 * 3600_000L) checkUpdate()
+    }
     override fun onStop() { super.onStop(); AppLock.onStop() }
     override fun onResume() {
         super.onResume()
@@ -368,10 +373,17 @@ class MainActivity : FragmentActivity(), WebEnv {
 
     // ───── 更新 ─────
 
+    private var lastUpdateCheck = 0L
+    private var updateShown = false
+
+    /** 内置自动更新：问自己那套 Opero（update/Updater.kt），有新的弹一次 */
     private fun checkUpdate() {
-        if (Api.store.deviceToken == null) return
+        if (Api.store.deviceToken == null || updateShown) return
+        lastUpdateCheck = System.currentTimeMillis()
         lifecycleScope.launch {
             val l = try { Updater.check() } catch (_: Exception) { null } ?: return@launch
+            if (updateShown) return@launch
+            updateShown = true
             android.app.AlertDialog.Builder(this@MainActivity)
                 .setTitle(Tr.s(R.string.update_title, l.name))
                 .setMessage(l.notes.ifBlank { Tr.s(R.string.update_note) })
@@ -383,6 +395,7 @@ class MainActivity : FragmentActivity(), WebEnv {
                 }
                 .apply { if (!l.must) setNegativeButton(Tr.s(R.string.later), null) }
                 .setCancelable(!l.must)
+                .setOnDismissListener { updateShown = false }
                 .show()
         }
     }

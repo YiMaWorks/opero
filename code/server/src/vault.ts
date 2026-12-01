@@ -41,8 +41,35 @@ export function hasSecret(id: string) { return !!db.prepare('SELECT 1 FROM secre
 export function delSecret(id: string) { db.prepare('DELETE FROM secrets WHERE id = ?').run(id) }
 
 /** 从文字里去掉所有已知的密钥值（执行器输出、命令结果回给 AI / 网页前过一遍） */
+/** 输出里把密钥遮掉。除了原文，还遮常见的变形：倒序、URL 编码、十六进制、base64 / base64url（密钥夹在别的数据中间也认：三种对齐各算一遍，只取完全由密钥决定的那段）。
+ *  这是尽量做：一个字一个字往外挤是拦不住的（员工拿不到值靠的是 {{secret:名字}} 只在 Opero 这边填） */
 export function scrub(text: string, values: (string | undefined)[]): string {
   let s = text
-  for (const v of values) if (v && v.length >= 6) s = s.split(v).join('••••')
+  for (const v of values) {
+    if (!v || v.length < 6) continue
+    for (const x of variants(v)) if (x.length >= 6) s = s.split(x).join('••••')
+  }
   return s
+}
+const cache = new Map<string, string[]>()
+function variants(v: string): string[] {
+  const hit = cache.get(v)
+  if (hit) return hit
+  const b = Buffer.from(v)
+  const out = new Set([v, [...v].reverse().join(''), encodeURIComponent(v), b.toString('hex'), b.toString('hex').toUpperCase()])
+  if (b.length >= 6) {
+    for (let pad = 0; pad < 3; pad++) {
+      const all = Buffer.concat([Buffer.alloc(pad), b])
+      const enc = all.toString('base64')
+      const skip = Math.ceil((pad * 8) / 6)
+      const end = Math.floor(all.length / 3) * 4
+      const mid = enc.slice(skip, end)
+      if (mid.length >= 8) { out.add(mid); out.add(mid.replace(/\+/g, '-').replace(/\//g, '_')) }
+    }
+  }
+  // 长的先换（短的是长的一部分时别先把长的拆坏）
+  const list = [...out].sort((a, c) => c.length - a.length)
+  if (cache.size > 500) cache.clear()
+  cache.set(v, list)
+  return list
 }

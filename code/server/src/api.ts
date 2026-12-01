@@ -21,6 +21,7 @@ import * as packages from './packages.ts'
 import * as egress from './egress.ts'
 import * as quota from './quota.ts'
 import * as permissions from './permissions.ts'
+import * as setup from './setuptoken.ts'
 import * as tunnel from './tunnel.ts'
 import * as autogit from './autogit.ts'
 import { cloneFailed } from './cloneNotice.ts'
@@ -61,6 +62,12 @@ function pub(coll: string, item: any): any {
   return item
 }
 
+/** 从服务器本机直接连进来（没经过反向代理） */
+function localDirect(c: Ctx): boolean {
+  const p = String(c.req.socket?.remoteAddress ?? '')
+  return (p === '127.0.0.1' || p === '::1' || p === '::ffff:127.0.0.1') && !c.req.headers['x-forwarded-for'] && !c.req.headers['x-real-ip']
+}
+
 function needVerify(c: Ctx) {
   if (!c.sess || Date.now() - c.sess.verified > auth.VERIFY_MS) throw new HttpError(403, '要先验证本人', 'VERIFY')
 }
@@ -85,7 +92,8 @@ function bootstrap(c: Ctx) {
   const o = auth.owner()
   const sess = c.sess
   const setupDone = kvGet('setupDone', false)
-  if (!o || !sess) return { auth: { needOwner: !o, loggedIn: false, setupDone }, instance: instanceInfo() }
+  // setupToken：还没主人、又不是本机直连的，设主人要带一次性口令（网页据此提示去哪拿）
+  if (!o || !sess) return { auth: { needOwner: !o, loggedIn: false, setupDone, ...(!o && !localDirect(c) ? { setupToken: true } : {}) }, instance: instanceInfo() }
   // 记下主人是从哪个地址打开的：没配 OPERO_URL 时，员工给的分享链接用它（packages.publicBase）
   const seen = baseUrl(c.req, cfg.publicUrl)
   if (seen !== kvGet('seenBase', '')) kvSet('seenBase', seen)
@@ -148,9 +156,12 @@ route('GET', '/api/bootstrap', (c) => bootstrap(c), { auth: 'none' })
 
 route('POST', '/api/auth/setup', (c) => {
   if (auth.owner()) throw bad('已经有主人了，直接登录')
+  // 一次性设置口令：从服务器本机直接访问的不用；别的要带（安装时给的链接里有，或者在服务器上运行 opero setup-link）
+  if (!localDirect(c) && !setup.checkSetupToken(c.body?.setupToken)) throw new HttpError(403, '第一次设主人要用安装时给的链接（带 setup=…）：在服务器上运行 opero setup-link 拿', 'SETUP_TOKEN')
   const { email, name, password } = c.body ?? {}
   if (!email || !password || String(password).length < 8) throw bad('账号要填，密码至少 8 位')
   auth.createOwner(String(email).trim(), String(name || '主人').trim(), String(password))
+  setup.clearSetupToken()
   const token = auth.newSession()
   setCookie(c, token)
   auth.markVerified(token)
@@ -176,6 +187,7 @@ route('POST', '/api/auth/login', (c) => {
 }, { auth: 'none' })
 route('POST', '/api/auth/mfa', (c) => {
   if (auth.tooManyFails(c.ip)) throw new HttpError(429, '试太多次了，一分钟后再试')
+  try { mfa.peekTicket(String(c.body?.ticket ?? '')) } catch (e) { auth.noteFail(c.ip); throw new HttpError(401, (e as Error).message, 'LOGIN') }
   const how = mfa.verifyCode(String(c.body?.code ?? ''))
   let passed: boolean
   try { passed = mfa.useTicket(String(c.body?.ticket ?? ''), !!how) } catch (e) { throw new HttpError(401, (e as Error).message, 'LOGIN') }
@@ -558,6 +570,17 @@ function createEmployee(e: Employee, greet = true) {
   return e
 }
 route('POST', '/api/employees', (c) => createEmployee(cleanEmp(c.body ?? {})))
+// 聊天信息 → 权限：开 / 关一个凭证或域名（只有本人能用的凭证要打开：验证本人）
+route('POST', '/api/employees/:id/perm', (c) => {
+  const e = get<Employee>('employees', c.params.id)
+  if (!e) throw new HttpError(404, '没有这个员工')
+  const kind = c.body?.kind === 'domain' ? 'domain' : c.body?.kind === 'credential' ? 'credential' : ''
+  if (!kind) throw bad('kind：credential / domain')
+  const id = String(c.body?.id ?? '')
+  const on = c.body?.on === true
+  if (kind === 'credential' && on && get<Credential>('credentials', id)?.aiAllowed === false) needVerify(c)
+  try { return permissions.setPerm(e, kind, id, on) } catch (err) { throw bad((err as Error).message) }
+})
 route('PUT', '/api/employees/:id', (c) => {
   const old = get<Employee>('employees', c.params.id)
   if (!old) throw new HttpError(404, '没有这个员工')
@@ -847,7 +870,7 @@ function sendFileOut(c: Ctx, p: string, name?: string) {
   let st: fs.Stats
   try { st = fs.statSync(p) } catch { throw new HttpError(404, '文件没了') }
   const ext = path.extname(name ?? p).toLowerCase()
-  const types: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.json': 'application/json', '.log': 'text/plain; charset=utf-8', '.csv': 'text/csv; charset=utf-8' }
+  const types: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.pdf': 'application/pdf', '.txt': 'text/plain; charset=utf-8', '.md': 'text/plain; charset=utf-8', '.json': 'application/json', '.log': 'text/plain; charset=utf-8', '.csv': 'text/csv; charset=utf-8', '.apk': 'application/vnd.android.package-archive' }
   const type = types[ext] ?? 'application/octet-stream'
   c.res.writeHead(200, {
     'Content-Type': type, 'Content-Length': st.size, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff',
@@ -1273,7 +1296,7 @@ route('POST', '/api/data-sources/:id/query', async (c) => {
   const ds = get<DataSource>('dataSources', c.params.id)
   if (!ds) throw new HttpError(404, '没有')
   const sql = String(c.body?.sql ?? '').trim()
-  const read = isReadSql(sql)
+  const read = isReadSql(sql, ds.kind)
   if (!read) {
     if (!ds.writable) throw bad('这个库只接了只读账号，不能改数据')
     if (isProtected(ds)) needVerify(c) // 生产库改数据才验证本人
@@ -1300,20 +1323,37 @@ route('PUT', '/api/triggers/:id', (c) => {
   if (!old) throw new HttpError(404, '没有')
   return pub('triggers', put1('triggers', cleanTrigger(c.body ?? {}, old)))
 })
-route('DELETE', '/api/triggers/:id', (c) => { del1('triggers', c.params.id); return { ok: true } })
+route('DELETE', '/api/triggers/:id', (c) => { del1('triggers', c.params.id); delSecret(`hook-${c.params.id}`); return { ok: true } })
 route('POST', '/api/triggers/:id/run', (c) => {
   const t = get<Trigger>('triggers', c.params.id)
   if (!t) throw new HttpError(404, '没有')
   fire(t)
   return { ok: true }
 })
+// Webhook：地址里的口令是钥匙（定长比较），猜错的按 IP 限流；设了签名的要验签名；每个触发器每分钟最多 10 次，免得被刷出一堆活
+const hookHits = new Map<string, number[]>()
+const sameStr = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y) }
 route('POST', '/hook/:token', (c) => {
-  const t = all<Trigger>('triggers').find((x) => x.kind === 'Webhook' && x.hookToken && x.hookToken === c.params.token)
-  if (!t || !t.enabled) throw new HttpError(404, '没有')
-  const body = c.raw?.toString('utf8') ?? ''
-  fire(t, body || '(空)')
+  if (auth.tooManyFails(c.ip)) throw new HttpError(429, '试太多次了，一分钟后再试')
+  const t = all<Trigger>('triggers').find((x) => x.kind === 'Webhook' && x.hookToken && sameStr(x.hookToken, c.params.token))
+  if (!t || !t.enabled) { auth.noteFail(c.ip); throw new HttpError(404, '没有') }
+  const raw = c.raw ?? Buffer.alloc(0)
+  if (t.hookSigned) {
+    const secret = getSecret(`hook-${t.id}`) ?? ''
+    const mac = 'sha256=' + crypto.createHmac('sha256', secret).update(raw).digest('hex')
+    const h = c.req.headers
+    const ok = !!secret && ((typeof h['x-hub-signature-256'] === 'string' && sameStr(h['x-hub-signature-256'], mac))
+      || (typeof h['x-opero-signature'] === 'string' && sameStr(h['x-opero-signature'], mac))
+      || (typeof h['x-gitlab-token'] === 'string' && sameStr(h['x-gitlab-token'], secret)))
+    if (!ok) { auth.noteFail(c.ip); throw new HttpError(401, '签名不对') }
+  }
+  const now = Date.now()
+  const hits = (hookHits.get(t.id) ?? []).filter((x) => now - x < 60_000)
+  if (hits.length >= 10) throw new HttpError(429, '这个 Webhook 一分钟里调太多次了，稍后再试')
+  hookHits.set(t.id, [...hits, now])
+  fire(t, raw.toString('utf8') || '(空)')
   return { ok: true }
-}, { auth: 'none', raw: true })
+}, { auth: 'none', raw: true, max: 256 * 1024 })
 
 // ---------- 知识库 ----------
 route('POST', '/api/kb', (c) => saveKb(c))
@@ -1608,6 +1648,29 @@ route('POST', '/api/workspaces/:id/branch', async (c) => {
 })
 
 // ---------- 问题清单 ----------
+// 网页自己报的错（渲染出错、没接住的错、白屏）：进问题清单，同一个错（种类 + 信息 + 第一行出错位置）合并计数
+const CLIENT_KIND: Record<string, string> = { render: '渲染出错', error: '没接住的错', rejection: '没处理的 Promise 拒绝', blank: '页面空白' }
+route('POST', '/api/client-errors', (c) => {
+  const b = c.body ?? {}
+  const message = String(b.message ?? '').trim().slice(0, 300)
+  if (!message) throw bad('没有错误信息')
+  const kind = String(b.kind ?? 'error') in CLIENT_KIND ? String(b.kind) : 'error'
+  const stack = String(b.stack ?? '').slice(0, 4000)
+  // 第一行出错位置（去掉打包文件名里的哈希，同一处代码不同版本也算一个）
+  const at = (stack.split('\n').find((l) => /\bat\b|@/.test(l)) ?? '').replace(/-[A-Za-z0-9_]{8}\.js/g, '.js').replace(/:\d+:\d+/g, '').trim().slice(0, 160)
+  const sample = [
+    `${CLIENT_KIND[kind]}：${message}`,
+    `网页 ${String(b.web ?? '?')} · ${String(b.url ?? '').slice(0, 200)}`,
+    `浏览器：${String(b.ua ?? '').slice(0, 200)}`,
+    stack && `报错栈：\n${stack}`,
+    b.componentStack && `组件栈：${String(b.componentStack).slice(0, 2000)}`,
+    Array.isArray(b.recent) && b.recent.length ? `空白之前的报错：\n${b.recent.map(String).join('\n').slice(0, 1500)}` : '',
+  ].filter(Boolean).join('\n')
+  console.warn(`[网页报错] ${CLIENT_KIND[kind]}：${message}`)
+  const reporter = { id: 'web', name: '网页' } as Employee
+  const { issue } = issues.report(reporter, { title: `网页${CLIENT_KIND[kind]}：${message.slice(0, 80)}`, key: `web:${kind}:${message.slice(0, 120)}:${at}`, severity: kind === 'render' || kind === 'blank' ? 'mid' : 'low', sample })
+  return { ok: true, id: issue.id }
+}, { max: 64 * 1024 })
 route('POST', '/api/issues/:id/action', (c) => {
   try { return issues.act(c.params.id, String(c.body?.action ?? ''), { by: '主人', fixer: c.body?.fixer ? String(c.body.fixer) : undefined, note: c.body?.note ? String(c.body.note) : undefined }) } catch (e) { throw bad((e as Error).message) }
 })
@@ -1732,6 +1795,9 @@ route('GET', '/api/usage/detail', () => usageDetail())
 
 // ---------- 手机外壳 ----------
 const pairCodes = new Map<string, number>()
+/** 配对码猜错的总次数（不分 IP）：到上限就把现有的码全作废 */
+let pairFails = 0
+const PAIR_MAX_FAILS = 30
 route('POST', '/api/app/pair-code', () => {
   const code = String(crypto.randomInt(100000, 1000000))
   pairCodes.set(code, Date.now() + 10 * 60_000)
@@ -1740,10 +1806,17 @@ route('POST', '/api/app/pair-code', () => {
 route('POST', '/api/app/pair', (c) => {
   const b = c.body ?? {}
   const code = String(b.code ?? '').trim()
+  // 先看限流再验码（以前反过来：猜对的那个码反而回 429，等于告诉人家「这个对了」）
+  if (auth.tooManyFails(c.ip)) throw new HttpError(429, '试太多次了，一分钟后再试')
   const exp = pairCodes.get(code)
-  if (!exp || exp < Date.now()) { auth.noteFail(c.ip); throw bad('配对码不对或者过期了', 'PAIR') }
-  if (auth.tooManyFails(c.ip)) throw new HttpError(429, '试太多次了')
+  if (!exp || exp < Date.now()) {
+    auth.noteFail(c.ip)
+    // 换着 IP 猜也有上限：所有来源加起来错 30 次，现有的配对码全部作废（主人在网页上重新点一个）
+    if (++pairFails >= PAIR_MAX_FAILS) { pairCodes.clear(); pairFails = 0; audit({ via: '—', action: 'app.pair', target: c.ip, level: '危险', result: '拒绝', how: `配对码被猜错 ${PAIR_MAX_FAILS} 次，全部作废` }) }
+    throw bad('配对码不对或者过期了', 'PAIR')
+  }
   pairCodes.delete(code)
+  pairFails = 0
   return { deviceToken: addDevice(b, '配对码').token }
 }, { auth: 'none' })
 /** 登记一台设备（App / 桌面端），返回设备令牌和设备 id。同一个 deviceId 再登记就换一个令牌 */
@@ -1781,6 +1854,7 @@ route('POST', '/api/app/login', (c) => {
 route('POST', '/api/app/login/mfa', (c) => {
   if (auth.tooManyFails(c.ip)) throw new HttpError(429, '试太多次了，一分钟后再试')
   const b = c.body ?? {}
+  try { mfa.peekTicket(String(b.ticket ?? '')) } catch (e) { auth.noteFail(c.ip); throw new HttpError(401, (e as Error).message, 'LOGIN') }
   const how = mfa.verifyCode(String(b.code ?? ''))
   let passed: boolean
   try { passed = mfa.useTicket(String(b.ticket ?? ''), !!how) } catch (e) { throw new HttpError(401, (e as Error).message, 'LOGIN') }
@@ -1837,7 +1911,34 @@ route('GET', '/api/app/push', async (c) => {
   return waitPush(Number(c.url.searchParams.get('after') ?? -1), Number(c.url.searchParams.get('wait') ?? 0))
 }, { auth: 'device' })
 route('POST', '/api/app/verified', (c) => { auth.markDeviceVerified(c.device!.id); return { ok: true } }, { auth: 'device' })
-route('GET', '/api/app/update', () => ({ versionCode: 0 }), { auth: 'device' })
+// App 自动更新（自己打包的 App 带着包名、编译号来问）：在所有项目的安装包里找同一个包名的格子；
+// 这台跟哪一格：它装的编译号正好是哪一格现在的包就是哪一格（两格一样算正式），对不上的沿用上次记的，第一次默认正式、没有正式就测试。
+// 那一格的编译号比它大才回新版本；url 是相对地址（App 拼上 Opero 地址，带设备令牌下）
+route('GET', '/api/app/update', (c) => {
+  const q = c.url.searchParams
+  const platform = q.get('platform') || 'android'
+  const appId = String(q.get('appId') ?? '').trim()
+  const build = Number(q.get('build') ?? 0) || 0
+  if (!packages.isPlatform(platform) || !appId) return { versionCode: 0 }
+  const mine = packages.list().filter((x) => x.platform === platform && x.appId === appId && x.build)
+  if (!mine.length) return { versionCode: 0 }
+  const d = get<Device>('devices', c.device!.id)
+  const exact = mine.filter((x) => Number(x.build) === build)
+  const ch: packages.Channel = exact.some((x) => x.channel === 'prod') ? 'prod' : exact.some((x) => x.channel === 'test') ? 'test'
+    : d?.channel ?? (mine.some((x) => x.channel === 'prod') ? 'prod' : 'test')
+  if (d && d.channel !== ch) put('devices', { ...d, channel: ch })
+  // 同一个包名在几个项目里都有的话：挑这一格编译号最大的
+  const best = mine.filter((x) => x.channel === ch).sort((a, b) => Number(b.build) - Number(a.build))[0]
+  if (!best || Number(best.build) <= build) return { versionCode: 0, channel: ch }
+  return { versionCode: Number(best.build), versionName: best.version ?? '', url: `api/app/update/file?id=${encodeURIComponent(best.id)}`, sha256: best.sha256, size: best.size, must: false, notes: best.note ?? '', channel: ch }
+}, { auth: 'device' })
+/** App 下新版本：只给有包名的格子（参与自动更新的），设备令牌 */
+route('GET', '/api/app/update/file', (c) => {
+  const x = get<packages.AppPackage>('packages', String(c.url.searchParams.get('id') ?? ''))
+  if (!x || !x.appId) throw new HttpError(404, '没有这个包')
+  c.url.searchParams.set('dl', '1')
+  sendFileOut(c, packages.fileOf(x), x.file)
+}, { auth: 'device' })
 route('POST', '/api/app/alarms/:id/ack', () => ({ ok: true }), { auth: 'device' })
 route('GET', '/api/app/list', () => all<Device>('devices').map(({ tokenHash: _t, ...d }) => d))
 route('DELETE', '/api/app/list/:id', (c) => {
@@ -2033,7 +2134,7 @@ export function interruptedRuns(): { sid: string; emp: string }[] {
 export function migrateMenus() {
   for (const e of all<Employee>('employees')) if (e.menus?.includes('知识库')) put('employees', { ...e, menus: e.menus.filter((m) => m !== '知识库') })
 }
-/** 以前员工的名字兼职位（「opero开源-android」「运维」）：一次性把名字挪到职位标签，名字换成随机的人名（按性别、不重名）；
+/** 以前员工的名字兼职位（「安卓开发」「运维」）：一次性把名字挪到职位标签，名字换成随机的人名（按性别、不重名）；
  *  没传图的字头像跟着换成新名字的第一个字。只做一次（kv rolesMigrated）。员工互相找人时职位也认，旧名字照样能用 */
 /** 清掉 0.31.1 以前算错的花费（主人 2026-11-28 定的）：以前把执行器的累计花费又加了一遍，记的数偏大很多。
  *  只跑一次：每轮的花费、会话的累计花费、预算提醒记录清零；轮数、成功率、token 是对的，不动。之后按新算法从头记 */
@@ -2044,7 +2145,7 @@ export function migrateCostReset() {
   for (const s of all<Session>('sessions')) if (s.cost) { const { cost: _c, ...rest } = s; put('sessions', rest as Session) }
   kvSet('budgetWarned', {})
   kvSet('costReset', Date.now())
-  if (n) audit({ via: '—', action: 'usage.reset', target: `清掉 ${n} 轮按旧算法记的花费（偏大），之后按新算法记`, level: '写', result: '成功', how: '主人定的（升级时自动跑一次）' })
+  if (n) audit({ via: '—', action: 'usage.reset', target: `清掉 ${n} 轮按旧算法记的花费（偏大），之后按新算法记`, level: '写', result: '成功', how: '升级时自动跑一次' })
 }
 export function migrateRoles() {
   if (kvGet('rolesMigrated', false)) return
