@@ -4901,4 +4901,11 @@
 "这个地址来的待接入机器太多了：先在 Opero 网页里处理，或者用带令牌的安装命令":"Too many pending machines from this address: handle them in Opero first, or use the install command with a token",
 "项目「{0}」的仓库":"the repository of project \"{0}\"",
 "；不再要求签名":"; signature no longer required",
-"；要签名了，密钥（只显示这一次，填到对方的 Webhook 设置里：GitHub 填 Secret、GitLab 填 Secret token，别的按 X-Opero-Signature: sha256=HMAC-SHA256(密钥, 请求体)）：{0}":"; signature now required, secret (shown only this once; put it in the sender's webhook settings: GitHub \"Secret\", GitLab \"Secret token\", others sign X-Opero-Signature: sha256=HMAC-SHA256(secret, body)): {0}"}
+"；要签名了，密钥（只显示这一次，填到对方的 Webhook 设置里：GitHub 填 Secret、GitLab 填 Secret token，别的按 X-Opero-Signature: sha256=HMAC-SHA256(密钥, 请求体)）：{0}":"; signature now required, secret (shown only this once; put it in the sender's webhook settings: GitHub \"Secret\", GitLab \"Secret token\", others sign X-Opero-Signature: sha256=HMAC-SHA256(secret, body)): {0}",
+"{0}（有员工在等你决定）":"{0} (an employee is waiting for your decision)",
+"按项目看会话":"Conversations by project",
+"没挂项目的员工":"Employees without a project",
+"· 按住上下拖可以调顺序":"· hold and drag up or down to reorder",
+"已恢复按最近有消息的排":"Back to sorting by latest message",
+"恢复按最近排":"Sort by latest",
+"现在就是按最近排的；按住项目上下拖可以自己排":"Already sorted by latest; hold a project and drag up or down to arrange them yourself"}

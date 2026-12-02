@@ -4901,4 +4901,11 @@
 "这个地址来的待接入机器太多了：先在 Opero 网页里处理，或者用带令牌的安装命令":"這個位址來的待接入機器太多了：先在 Opero 網頁裡處理，或者用帶權杖的安裝指令",
 "项目「{0}」的仓库":"專案「{0}」的倉庫",
 "；不再要求签名":"；不再要求簽名",
-"；要签名了，密钥（只显示这一次，填到对方的 Webhook 设置里：GitHub 填 Secret、GitLab 填 Secret token，别的按 X-Opero-Signature: sha256=HMAC-SHA256(密钥, 请求体)）：{0}":"；要簽名了，密鑰（只顯示這一次，填到對方的 Webhook 設定裡：GitHub 填 Secret、GitLab 填 Secret token，別的按 X-Opero-Signature: sha256=HMAC-SHA256(密鑰, 請求內容)）：{0}"}
+"；要签名了，密钥（只显示这一次，填到对方的 Webhook 设置里：GitHub 填 Secret、GitLab 填 Secret token，别的按 X-Opero-Signature: sha256=HMAC-SHA256(密钥, 请求体)）：{0}":"；要簽名了，密鑰（只顯示這一次，填到對方的 Webhook 設定裡：GitHub 填 Secret、GitLab 填 Secret token，別的按 X-Opero-Signature: sha256=HMAC-SHA256(密鑰, 請求內容)）：{0}",
+"{0}（有员工在等你决定）":"{0}（有員工在等你決定）",
+"按项目看会话":"按專案看會話",
+"没挂项目的员工":"沒掛專案的員工",
+"· 按住上下拖可以调顺序":"· 按住上下拖可以調順序",
+"已恢复按最近有消息的排":"已恢復按最近有訊息的排",
+"恢复按最近排":"恢復按最近排",
+"现在就是按最近排的；按住项目上下拖可以自己排":"現在就是按最近排的；按住專案上下拖可以自己排"}

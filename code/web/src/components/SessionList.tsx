@@ -121,17 +121,18 @@ function Item({ s, mobile, active, onOpen, onMenu, onPin }: {
         {s.working && <i className="s-dot run" />}
       </span>
       <span className="sitem-main">
-        {/* 上面一行：左边名字 + 职位（最多 6 个汉字 / 12 个英文），右边项目（项目自己的颜色）+ 时间 */}
+        {/* 上面一行：左边名字 + 职位（最多 6 个汉字 / 12 个英文），右边时间；第二行：项目（项目颜色的字）+ 最后一句 */}
         <span className="sitem-top">
           <span className="sitem-name"><b data-no-i18n="">{e.name}</b>{e.role && <span className="role-tag" data-no-i18n="" title={e.role}>{e.role}</span>}</span>
           <span className="sitem-right">
-            {proj && <span className="proj-tag" data-no-i18n="" title={`项目：${proj.name}`} style={{ ['--pc' as string]: proj.color }}>{proj.name}</span>}
             <time>{s.time}</time>
           </span>
         </span>
         <span className="sitem-bottom">
           <span className={'sitem-last' + (s.working ? ' run' : '')}>
             {/* 要你决定的放最前面，员工在干活（比如正等你确认）也不能被盖住 */}
+            {/* 项目：第二行开头、和名字对齐，只是带项目颜色的字（不要框），后面接最后一句 */}
+            {proj && <span className="sitem-proj" data-no-i18n="" title={`项目：${proj.name}`} style={{ ['--pc' as string]: proj.color }}>{proj.name}</span>}
             {s.waiting && <em className="pfx-warn">[{s.waiting}]</em>}
             {s.working ? <><i className="pulse" />{s.working}</> : s.last}
           </span>

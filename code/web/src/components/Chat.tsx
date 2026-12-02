@@ -15,7 +15,7 @@ import { Empty, Row, Sheet } from './ui'
 import { canDictate, dictate, nativeHaptic } from '../native'
 import { resolve as langOf, loadPref } from '../i18n'
 import { IconBack, IconBell, IconBellOff, IconChevron, IconFlow, IconImage, IconMenu, IconMic, IconMore, IconPin, IconPlus, IconRefresh, IconSearch, IconSend, IconSliders } from './icons'
-import { EmpName } from './EmpName'
+import { projColor } from '../projColor'
 import { ImageViewer, canCopyImage, canShare, copyImage, downloadFile, shareFile } from './FileView'
 import { GripVertical } from 'lucide-react'
 
@@ -142,6 +142,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
   const [viewing, setViewing] = useState<string | null>(null)
   const server = useStore((s) => s.servers.find((x) => x.name === emp?.host || x.id === emp?.host))
   const ws = useStore((s) => s.workspaces.find((w) => w.id === emp?.workspace))
+  const workspaces = useStore((s) => s.workspaces)
   /** 底部菜单「改动记录」显示成项目名：点开就是这个项目（提交、分支、编译和发布） */
   const menuLabel = (m: string) => (m === '改动记录' && ws ? ws.name : m)
   // 真的一套：附件先传（输入框上面一排），跟着下一句话一起发；员工在干活时可以排队（带着附件）
@@ -306,7 +307,8 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
         <span onClick={onProfile} className="click"><Avatar id={emp.id} size={mobile ? 36 : 44} dot={session.working ? 'ok' : undefined} /></span>
         <div className="chat-title" onClick={() => (mobile ? setSheet('work') : onProfile())}>
           <span className="chat-title-top">
-            <b><EmpName e={emp} /></b>
+            {/* 名字 → 项目（项目颜色的字，和会话列表一样）→ 职位 */}
+            <b>{emp.name}{ws && <span className="chat-proj" data-no-i18n="" title={`项目：${ws.name}`} style={{ ['--pc' as string]: projColor(ws.id, workspaces) }}>{ws.name}</span>}{emp.role && <span className="role-tag" data-no-i18n="">{emp.role}</span>}</b>
             {session.working && <span className="run-pill"><i />在干活</span>}
             {(session.waiting || waitCards.length > 0) && <button type="button" className="run-pill wait" title="点这里跳到要你决定的那张卡片" onClick={() => waitCards[0] && jump(waitCards[0].id)}><i />{session.waiting || '要你决定'}</button>}
           </span>

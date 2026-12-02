@@ -456,6 +456,8 @@ export interface Settings {
   runSummary?: boolean
   habits: string // 我的习惯：所有员工都遵守的个人规矩（每次派活都带上）
   phrases?: string[] // 常用语：聊天输入框点一下就填进去
+  /** 会话页项目栏的顺序（主人拖出来的，项目 id）；空 = 按最近有消息的排 */
+  projOrder?: string[]
   /** 风格：'system' = 跟随系统（浅色用 themeLight、深色用 themeDark）；'custom' = 自己挑的三个颜色；其它 = themes.ts 里某一套的 key */
   theme: string
   themeLight: string

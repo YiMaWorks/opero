@@ -85,9 +85,26 @@ class MainActivity : FragmentActivity(), WebEnv {
     private var pendingMic: PermissionRequest? = null
     private var voiceDone: ((String, String?) -> Unit)? = null
 
+    /** 拍照时相机写到这里（cache/camera/，FileProvider） */
+    private var cameraUri: Uri? = null
     private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        fileCallback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+        val cb = fileCallback
         fileCallback = null
+        cb?.onReceiveValue(picked(r.resultCode, r.data))
+        cameraUri = null
+    }
+
+    /**
+     * 选好的文件交回网页。不用系统的 FileChooserParams.parseResult：它只认单个文件（data.data），
+     * 多选、以及有些相册单选也放在 ClipData 里，会被当成「没选」，网页就没反应（不出裁剪框）。
+     */
+    private fun picked(code: Int, data: Intent?): Array<Uri>? {
+        if (code != RESULT_OK) return null
+        val out = ArrayList<Uri>()
+        data?.clipData?.let { c -> for (i in 0 until c.itemCount) c.getItemAt(i).uri?.let { out.add(it) } }
+        if (out.isEmpty()) data?.data?.let { out.add(it) }
+        if (out.isEmpty()) cameraUri?.let { out.add(it) } // 相机拍的：写在我们给的地址里，不回 data
+        return out.takeIf { it.isNotEmpty() }?.toTypedArray()
     }
     /** 安卓 9 及以下存文件：让用户选存哪（不用存储权限） */
     private var pendingSave: ByteArray? = null
@@ -348,10 +365,29 @@ class MainActivity : FragmentActivity(), WebEnv {
         try { voiceDone = done; AppLock.skipNext(); askVoice.launch(i) } catch (_: Exception) { voiceDone = null; done("", "none") }
     }
 
+    /** 网页的 <input type="file">：要拍照（capture）就直接开相机，别的交给系统选文件（按 accept 过滤，能多选） */
     override fun chooseFiles(params: WebChromeClient.FileChooserParams, cb: ValueCallback<Array<Uri>>): Boolean {
         fileCallback?.onReceiveValue(null)
         fileCallback = cb
-        return try { AppLock.skipNext(); pickFiles.launch(params.createIntent()); true } catch (_: Exception) { fileCallback = null; false }
+        cameraUri = null
+        val images = params.acceptTypes.any { it.startsWith("image/") }
+        val intent = try {
+            if (params.isCaptureEnabled && images) {
+                val dir = File(cacheDir, "camera").apply { mkdirs() }
+                val u = FileProvider.getUriForFile(this, "$packageName.files", File(dir, "photo-${System.currentTimeMillis()}.jpg"))
+                cameraUri = u
+                Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, u)
+                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else params.createIntent()
+        } catch (_: Exception) { params.createIntent() }
+        return try {
+            AppLock.skipNext()
+            pickFiles.launch(intent)
+            true
+        } catch (_: Exception) {
+            // 这台没有相机 App：退回选文件
+            try { cameraUri = null; pickFiles.launch(params.createIntent()); true } catch (_: Exception) { fileCallback = null; false }
+        }
     }
 
     override fun askMic(req: PermissionRequest) {

@@ -6,6 +6,7 @@ import {
 } from './store'
 import { Mark, Splash, LiveMark } from './components/brand'
 import { SessionList } from './components/SessionList'
+import { ProjectRail, filterByProject, PROJ_FILTER_KEY, type ProjFilter } from './components/ProjectRail'
 import { Chat } from './components/Chat'
 import { ThemeQuick } from './components/ThemeQuick'
 import { SideNav } from './components/SideNav'
@@ -283,6 +284,14 @@ export default function App() {
 
   const session = sessions.find((s) => s.id === current) ?? null
   const employees = useStore((s) => s.employees)
+  const workspaces = useStore((s) => s.workspaces)
+  const [projFilter, setProjFilterState] = useState<ProjFilter>(() => localStorage.getItem(PROJ_FILTER_KEY) || 'all')
+  const setProjFilter = (v: ProjFilter) => { setProjFilterState(v); localStorage.setItem(PROJ_FILTER_KEY, v) }
+  // 选的项目没了（删了 / 员工都换走了）就回到「全部」
+  useEffect(() => {
+    if (projFilter === 'all' || projFilter === 'none') return
+    if (!workspaces.some((w) => w.id === projFilter)) setProjFilter('all')
+  }, [workspaces, projFilter])
   // 页签角标只算「红点」：要你决定的 + 设成「全部提醒」的员工的未读（少红点）
   const unread = sessions.reduce((a, s) => a + (badgeOf(s, employees.find((e) => e.id === s.employee)) === 'red' ? Math.max(1, s.unread ?? 0) : 0), 0)
   const badge = (t: Tab) => (t === 'chat' ? unread : 0)
@@ -333,8 +342,10 @@ export default function App() {
       onMore={() => setPanel([{ page: 'chatInfo', params: { sid: session.id, onSearch: () => setSearch(true) } }])} />
     </ErrorBoundary>
   )
+  // 电脑网页「会话」页左边的项目栏：选了项目只列这个项目的员工（手机不放）
+  const listSessions = mobile ? sessions : filterByProject(sessions, employees, workspaces, projFilter)
   const listEl = (
-    <SessionList sessions={sessions} current={current} mobile={mobile} onOpen={openSession}
+    <SessionList sessions={listSessions} current={current} mobile={mobile} onOpen={openSession}
       onPin={togglePin} onMute={toggleMute} onSearch={() => setSearch(true)} onNew={() => setNewChat(true)} onTheme={() => setThemeSheet(true)} />
   )
   const tabbar = (
@@ -367,7 +378,7 @@ export default function App() {
     )
   } else {
     main = (
-      <div className={'app desktop' + (panel && tab === 'chat' ? ' with-panel' : '')}>
+      <div className={'app desktop' + (tab === 'chat' ? ' with-rail' : '') + (panel && tab === 'chat' ? ' with-panel' : '')}>
         <nav className="nav">
           <div className="nav-logo"><LiveMark size={40} onWaiting={() => openWaiting()} /></div>
           {TABS.filter((t) => t.tab !== 'me').map((t) => (
@@ -386,6 +397,7 @@ export default function App() {
         </nav>
         {tab === 'chat' ? (
           <>
+            <ProjectRail sessions={sessions} employees={employees} workspaces={workspaces} value={projFilter} onChange={setProjFilter} />
             {listEl}
             {chatEl || <div className="chat empty-chat"><Mark size={64} /><p className="sub">选一个员工开始聊</p></div>}
             {panel && <aside className="panel"><ErrorBoundary key={panel.length}><PageView route={panel[panel.length - 1]} nav={panelNav} /></ErrorBoundary></aside>}

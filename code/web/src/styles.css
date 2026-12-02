@@ -1982,9 +1982,42 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 /* 会话列表上面一行：左边名字 + 职位（最多 6 个汉字 / 12 个英文），右边项目标签（项目颜色）+ 时间 */
 .sitem-top { align-items: center; }
 .sitem-name { display: flex; align-items: center; min-width: 0; flex: 1; }
-.sitem-name b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; flex: 0 1 auto; }
+.sitem-name b { min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; flex: 0 0 auto; }
 .mobile .sitem-name b { font-size: 15.5px; font-weight: 500; }
-.sitem-name .role-tag { display: inline-block; flex: none; max-width: calc(7em + 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; } /* 6 个汉字 + 省略号 */
+.sitem-name .role-tag { display: inline-block; flex: 0 1 auto; min-width: 2.5em; max-width: calc(13em + 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; } /* 最多 12 个汉字（项目名在第二行，第一行右边只剩时间），放不下先缩、再省略 */
 .sitem-right { display: flex; align-items: center; gap: 6px; flex: none; }
 .proj-tag { --pc: var(--primary); display: inline-flex; align-items: center; padding: 0 7px; font-size: 11px; font-weight: 600; line-height: 18px; color: color-mix(in srgb, var(--pc) 85%, var(--text)); background: color-mix(in srgb, var(--pc) 12%, transparent); border: 1px solid color-mix(in srgb, var(--pc) 30%, transparent); border-radius: 6px; white-space: nowrap; max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
 .mobile .proj-tag { font-size: 11.5px; }
+
+/* 当前打开的会话：底色明显一点 + 左边一条主色竖条（以前只是很淡的主色底，比置顶的灰还淡，换个主题就看不出来）；置顶的也以「当前」为准 */
+.sitem.active, .sitem.active:hover, .sitem.pinned.active { background: color-mix(in srgb, var(--primary) 13%, var(--panel)); }
+.sitem.active::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--primary); }
+.sitem.active .sitem-name b { color: var(--primary-text); }
+
+/* 会话列表的项目：第二行开头、和名字左对齐，只是带项目颜色的字（不要框），后面接最后一句 */
+.sitem-proj { --pc: var(--primary); margin-right: 6px; font-weight: 600; color: color-mix(in srgb, var(--pc) 88%, var(--text)); }
+
+/* 聊天顶栏：名字后面、职位前面的项目名（项目颜色的字，和会话列表一样） */
+.chat-proj { --pc: var(--primary); margin-left: 8px; font-size: .78em; font-weight: 600; color: color-mix(in srgb, var(--pc) 88%, var(--text)); white-space: nowrap; vertical-align: .08em; }
+
+/* ===== 会话页左边的项目栏（ProjectRail.tsx，只在电脑网页）：一个字宽、竖排、项目颜色，选中的有底色和竖条，等你决定的右上角红点 ===== */
+.app.desktop.with-rail { grid-template-columns: 76px 30px 340px minmax(0, 1fr); }
+.app.desktop.with-rail.with-panel { grid-template-columns: 76px 30px 340px minmax(0, 1fr) 480px; }
+@media (max-width: 1100px) {
+  .app.desktop.with-rail { grid-template-columns: 60px 28px 280px minmax(0, 1fr); }
+  .app.desktop.with-rail.with-panel { grid-template-columns: 60px 28px 280px minmax(0, 1fr) 420px; }
+}
+.prail { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 0; overflow-y: auto; overflow-x: hidden; background: color-mix(in srgb, var(--panel) 55%, transparent); border-right: 1px solid var(--line-soft); scrollbar-width: none; }
+.prail::-webkit-scrollbar { display: none; }
+.prail-item { --pc: var(--primary); position: relative; flex: none; width: 24px; padding: 8px 0; border: 0; border-radius: 7px; background: none; cursor: pointer; display: flex; justify-content: center; transition: background .15s; }
+.prail-item:hover { background: color-mix(in srgb, var(--pc) 10%, transparent); }
+.prail-text { writing-mode: vertical-rl; font: inherit; font-size: 12.5px; font-weight: 600; line-height: 1; letter-spacing: 1px; color: color-mix(in srgb, var(--pc) 80%, var(--sub)); max-height: 6.6em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prail-item.on { background: color-mix(in srgb, var(--pc) 16%, var(--panel)); }
+.prail-item.on .prail-text { color: color-mix(in srgb, var(--pc) 92%, var(--text)); }
+.prail-item.on::before { content: ''; position: absolute; left: -3px; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--pc); }
+.prail-dot { position: absolute; top: 2px; right: 1px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 1.5px var(--panel); }
+/* 项目栏拖动排序、右键菜单 */
+.prail-item.dragging { opacity: .6; outline: 1.5px dashed var(--pc); }
+.prail .prail-item { touch-action: none; }
+.prail-menu { position: fixed; z-index: 320; display: flex; flex-direction: column; gap: 2px; min-width: 170px; }
+.prail-menu small { padding: 4px 10px 6px; font-size: 11.5px; color: var(--faint); line-height: 1.5; }
