@@ -4908,4 +4908,10 @@
 "· 按住上下拖可以调顺序":"· gedrückt halten und nach oben/unten ziehen zum Sortieren",
 "已恢复按最近有消息的排":"Wieder nach neuester Nachricht sortiert",
 "恢复按最近排":"Nach neuester sortieren",
-"现在就是按最近排的；按住项目上下拖可以自己排":"Schon nach neuester sortiert; ein Projekt gedrückt halten und ziehen, um selbst zu sortieren"}
+"现在就是按最近排的；按住项目上下拖可以自己排":"Schon nach neuester sortiert; ein Projekt gedrückt halten und ziehen, um selbst zu sortieren",
+"{0} 个分组 · {1} 个仓库":"{0} Gruppen · {1} Repos",
+"← 全部公司":"← Alle Firmen",
+"搜全部 {0} 个仓库：仓库名、公司、分组都能搜":"Alle {0} Repos durchsuchen: Repo-Name, Firma oder Gruppe",
+"最近活跃":"Zuletzt aktiv",
+"还有 {0} 个，多打几个字":"Noch {0} weitere – tippe etwas mehr",
+"还有 {0} 个，搜一下名字":"Noch {0} weitere – nach Namen suchen"}

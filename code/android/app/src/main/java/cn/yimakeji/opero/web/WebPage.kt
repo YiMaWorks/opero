@@ -191,7 +191,7 @@ class WebPage(val key: String, private var route: String, private val embed: Boo
                 val r = Api.post("/api/app/ticket", body)
                 if (!embed) route = "" // 点通知带的会话只用一次
                 val url = r.optString("url")
-                w.loadUrl(if (url.startsWith("http")) url else server + url)
+                w.loadUrl(Api.abs(url)) // 相对地址有没有 / 开头都拼得对
             } catch (e: ApiError) {
                 if (e.code != "DEVICE") error = t("连不上 {0}：{1}", Uri.parse(server).host ?: server, e.message ?: "")
                 loading = false

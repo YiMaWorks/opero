@@ -30,8 +30,8 @@ android {
         applicationId = operoAppId
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.6.1"
+        versionCode = 12
+        versionName = "0.6.2"
         // 打包进 App 的 Opero 地址：有就不让用户填
         buildConfigField("String", "DEFAULT_SERVER", "\"$operoServer\"")
         resValue("string", "app_name", operoAppName.replace("\\", "\\\\").replace("'", "\\'").replace("\"", "\\\""))

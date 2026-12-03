@@ -1470,6 +1470,8 @@ button.file-card:hover { border-color: var(--primary); }
 .wsadd-acct-main small { font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wsadd-wait { display: flex; align-items: center; gap: 8px; }
 .wsadd-search, .wsadd-url { width: 100%; }
+.wsadd-search { padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 13.5px; }
+.wsadd-search:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
 .wsadd-crumb { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .wsadd-crumb b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wsadd-repo.grp .row-chev { margin-left: 4px; }
@@ -2021,3 +2023,26 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .prail .prail-item { touch-action: none; }
 .prail-menu { position: fixed; z-index: 320; display: flex; flex-direction: column; gap: 2px; min-width: 170px; }
 .prail-menu small { padding: 4px 10px 6px; font-size: 11.5px; color: var(--faint); line-height: 1.5; }
+
+/* 接入项目 → 选仓库：按公司分块（公司 = 分组路径第一段） */
+.wsadd-tree { position: relative; display: flex; flex-direction: column; gap: 10px; max-height: 62vh; overflow: auto; padding: 2px; }
+.wsadd-repos.flat { max-height: none; overflow: visible; padding: 0; }
+.wsadd-co { display: flex; flex-direction: column; gap: 8px; }
+.wsadd-co + .wsadd-co { border-top: 1px solid var(--line); padding-top: 10px; }
+.wsadd-co-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; font-weight: 600; color: var(--sub); }
+.wsadd-co-title .sub { font-weight: 400; }
+.wsadd-co-head { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 6px 6px; border: 0; border-radius: 10px; background: none; font: inherit; color: var(--text); text-align: left; cursor: pointer; }
+.wsadd-co-head:hover { background: var(--hover); }
+.wsadd-co-head b { min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wsadd-co-head .sub { flex: none; font-size: 12px; white-space: nowrap; }
+.wsadd-co-head small { margin-left: auto; flex: none; font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.wsadd-co-ico { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 9px; color: #fff; font-size: 14px; font-weight: 700; }
+.wsadd-co-ico.sm { width: 22px; height: 22px; border-radius: 6px; font-size: 12px; }
+.wsadd-co-chev { display: inline-flex; flex: none; color: var(--faint); transform: rotate(-90deg); transition: transform .15s; }
+.wsadd-co-chev svg { width: 16px; height: 16px; }
+.wsadd-co.open .wsadd-co-chev { transform: none; }
+[dir="rtl"] .wsadd-co:not(.open) .wsadd-co-chev { transform: rotate(90deg); }
+.wsadd-co-chips { flex-wrap: wrap; }
+.wsadd-co-chips .chip span { display: inline-block; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.wsadd-crumb-sub { color: var(--sub); font-weight: 500; }
+@media (max-width: 560px) { .wsadd-co-head .sub { display: none; } }

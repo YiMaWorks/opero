@@ -4908,4 +4908,10 @@
 "· 按住上下拖可以调顺序":"· hold and drag up or down to reorder",
 "已恢复按最近有消息的排":"Back to sorting by latest message",
 "恢复按最近排":"Sort by latest",
-"现在就是按最近排的；按住项目上下拖可以自己排":"Already sorted by latest; hold a project and drag up or down to arrange them yourself"}
+"现在就是按最近排的；按住项目上下拖可以自己排":"Already sorted by latest; hold a project and drag up or down to arrange them yourself",
+"{0} 个分组 · {1} 个仓库":"{0} groups · {1} repos",
+"← 全部公司":"← All companies",
+"搜全部 {0} 个仓库：仓库名、公司、分组都能搜":"Search all {0} repos: repo name, company or group",
+"最近活跃":"Recently active",
+"还有 {0} 个，多打几个字":"{0} more, type a few more letters",
+"还有 {0} 个，搜一下名字":"{0} more, search by name"}

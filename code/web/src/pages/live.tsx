@@ -27,6 +27,7 @@ import { LogViewer } from './live3'
 import { EmployeeCredsSection } from './creds'
 import { getPasskey, passkeySupported, createPasskey, passkeyError, markPkHere } from '../webauthn'
 import { EmpName } from '../components/EmpName'
+import { nameColor } from '../projColor'
 
 // 环境是标签：随便起名、要几个都行；「改东西先确认」是单独的开关，没设过按标签猜（和后台 env.ts 一样）
 const PROD_RE = /生产|正式|線上|线上|prod|production|live/i
@@ -1009,6 +1010,7 @@ export function LiveWorkspaceAddPage({ params, nav }: PageProps) {
   const [q, setQ] = useState('')
   // 先选分组（组织 / 命名空间），再选里面的仓库：令牌能看到的仓库可能很多、跨好几个组织，不一股脑全列出来
   const [grp, setGrp] = useState<string | null>(null)
+  const [open, setOpen] = useState<Set<string> | null>(null)
   const [manual, setManual] = useState(false)
   const [url, setUrl] = useState('')
   const [br, setBr] = useState<{ def?: string; branches: string[] } | null>(null)
@@ -1019,7 +1021,7 @@ export function LiveWorkspaceAddPage({ params, nav }: PageProps) {
   const [server, setServer] = useState(workHosts.find((x) => x.id === 'local')?.id ?? workHosts[0]?.id ?? 'local')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
-    setRepos(null); setUrl(''); setManual(false); setGrp(null); setQ('')
+    setRepos(null); setUrl(''); setManual(false); setGrp(null); setQ(''); setOpen(null)
     if (!credential) { setRepos([]); return }
     call<{ repos: RepoItem[] }>('GET', `/api/credentials/${credential}/repos`).then((r) => setRepos(r?.repos ?? []))
   }, [credential])
@@ -1045,9 +1047,45 @@ export function LiveWorkspaceAddPage({ params, nav }: PageProps) {
   })()
   const layered = groups.length > 1
   const inGroup = layered ? grp : groups[0]?.name ?? null
-  // 搜索：在分组里就只搜这个分组；还没进分组时跨所有分组搜（结果带分组名）
-  const shown = (repos ?? []).filter((x) => (inGroup ? groupOf(x) === inGroup : !!q) && (!q || `${x.name} ${x.group ?? ''}`.toLowerCase().includes(q.toLowerCase())))
-  const showGroups = layered && !inGroup && !q
+  // 搜索：空格隔开几个词都要对上（仓库名、分组、公司一起搜）；在分组里就只搜这个分组，没进分组就搜全部
+  const terms = q.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const hit = (x: RepoItem) => terms.every((t) => `${x.name} ${x.group ?? ''}`.toLowerCase().includes(t))
+  const shown = (repos ?? []).filter((x) => (inGroup ? groupOf(x) === inGroup : terms.length > 0) && hit(x))
+  const showGroups = layered && !inGroup && !terms.length
+  const hlRe = terms.length ? new RegExp(`(${terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'ig') : null
+  const hl = (s: string): ReactNode => (hlRe ? s.split(hlRe).map((p, i) => (i % 2 ? <mark key={i}>{p}</mark> : p)) : s)
+  /** 公司 = 分组路径的第一段（人记得住的是公司，不是项目名）；块里只显示公司后面那段 */
+  const companyOf = (g: string) => g.split('/')[0] || g
+  const subOf = (g: string) => (g.includes('/') ? g.slice(g.indexOf('/') + 1) : '')
+  const companies = (() => {
+    const m = new Map<string, { name: string; n: number; updated: number; groups: typeof groups }>()
+    for (const g of groups) { const c = companyOf(g.name); const cur = m.get(c) ?? { name: c, n: 0, updated: 0, groups: [] }; cur.n += g.n; cur.updated = Math.max(cur.updated, g.updated); cur.groups.push(g); m.set(c, cur) }
+    return [...m.values()].sort((a, b) => b.updated - a.updated || a.name.localeCompare(b.name))
+  })()
+  // 公司块默认：3 个以内全展开，多了全收起（一眼扫公司名），点哪个开哪个
+  const isOpen = (c: string) => (open ? open.has(c) : companies.length <= 3)
+  const toggle = (c: string, force?: boolean) => {
+    const s = new Set(open ?? (companies.length <= 3 ? companies.map((x) => x.name) : []))
+    if (force ?? !s.has(c)) s.add(c); else s.delete(c)
+    setOpen(s)
+  }
+  const jump = (c: string) => {
+    toggle(c, true)
+    requestAnimationFrame(() => { const el = document.getElementById(`wsadd-co-${companies.findIndex((x) => x.name === c)}`); el?.parentElement?.scrollTo({ top: el.offsetTop - 4, behavior: 'smooth' }) })
+  }
+  const byRecent = (a: RepoItem, b: RepoItem) => (b.updated ?? 0) - (a.updated ?? 0)
+  const recent = showGroups && (repos?.length ?? 0) > 8 ? [...repos!].sort(byRecent).slice(0, 6) : []
+  const repoCard = (x: RepoItem, note: string) => {
+    const on = x.url === url
+    const short = x.short ?? lastSeg(x.url)
+    return (
+      <button key={x.url} className={'wsadd-repo' + (on ? ' on' : '')} onClick={() => setUrl(x.url)} title={x.name}>
+        <span className="wsadd-repo-ico">{on ? <IconCheck size={14} /> : short.slice(0, 1).toUpperCase()}</span>
+        <span className="wsadd-repo-main"><b data-no-i18n="">{hl(short)}</b><small data-no-i18n="">{note ? hl(note) : ' '}</small></span>
+        <span className="wsadd-repo-meta">{x.private && <span className="wsadd-tag">私有</span>}<small>{agoText(x.updated)}</small></span>
+      </button>
+    )
+  }
   const save = async () => {
     setBusy(true)
     const r = await call('POST', '/api/workspaces', { repo: url.trim(), branch, name: name.trim() || lastSeg(url), credential, server }, '在拉代码，好了会显示分支和提交')
@@ -1095,38 +1133,87 @@ export function LiveWorkspaceAddPage({ params, nav }: PageProps) {
               {repos && repos.length === 0 && <Empty>这个账号没读到仓库：检查令牌有没有勾读仓库的权限，或者手填地址</Empty>}
               {layered && inGroup && (
                 <div className="wsadd-crumb">
-                  <button type="button" className="btn ghost sm" onClick={() => { setGrp(null); setQ('') }}>← 全部分组</button>
-                  <b data-no-i18n="">{inGroup}</b><span className="sub">{`${groups.find((g) => g.name === inGroup)?.n ?? 0} 个仓库`}</span>
+                  <button type="button" className="btn ghost sm" onClick={() => { setGrp(null); setQ('') }}>← 全部公司</button>
+                  <span className="wsadd-co-ico sm" style={{ background: nameColor(companyOf(inGroup)) }}>{companyOf(inGroup).slice(0, 1)}</span>
+                  <b data-no-i18n="">{companyOf(inGroup)}{subOf(inGroup) && <span className="wsadd-crumb-sub">{' / ' + subOf(inGroup)}</span>}</b>
+                  <span className="sub">{`${groups.find((g) => g.name === inGroup)?.n ?? 0} 个仓库`}</span>
                 </div>
               )}
-              {repos && repos.length > 6 && <input className="wsadd-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={inGroup && layered ? `在「${inGroup}」里搜` : layered ? `搜全部 ${repos.length} 个仓库（先选分组更清楚）` : `搜 ${repos.length} 个仓库`} />}
+              {repos && repos.length > 6 && <input className="wsadd-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={inGroup && layered ? `在「${subOf(inGroup) || inGroup}」里搜` : layered ? `搜全部 ${repos.length} 个仓库：仓库名、公司、分组都能搜` : `搜 ${repos.length} 个仓库`} />}
               {showGroups ? (
-                <div className="wsadd-repos">
-                  {groups.map((g) => (
-                    <button key={g.name} className="wsadd-repo grp" onClick={() => { setGrp(g.name); setQ('') }}>
-                      <span className="wsadd-repo-ico">{g.name.replace(/^（.*）$/, '·').slice(0, 1).toUpperCase()}</span>
-                      <span className="wsadd-repo-main"><b data-no-i18n="">{g.name}</b><small>{`${g.n} 个仓库`}</small></span>
-                      <span className="wsadd-repo-meta"><small>{agoText(g.updated)}</small><span className="row-chev"><IconChevron /></span></span>
-                    </button>
-                  ))}
+                <>
+                  {companies.length > 3 && (
+                    <div className="chips wsadd-co-chips">
+                      {companies.map((c) => <button key={c.name} type="button" className={'chip' + (isOpen(c.name) ? ' on' : '')} onClick={() => jump(c.name)}><span data-no-i18n="">{c.name}</span></button>)}
+                    </div>
+                  )}
+                  <div className="wsadd-tree">
+                    {recent.length > 0 && (
+                      <section className="wsadd-co">
+                        <div className="wsadd-co-title">最近活跃</div>
+                        <div className="wsadd-repos flat">{recent.map((x) => repoCard(x, groupOf(x)))}</div>
+                      </section>
+                    )}
+                    {companies.map((c, i) => {
+                      const mine = (repos ?? []).filter((x) => companyOf(groupOf(x)) === c.name).sort(byRecent)
+                      // 仓库不多（或者只有一个分组）就直接列仓库；多了列分组，直接挂在公司下的仓库照样直接列
+                      const flat = c.n <= 8 || c.groups.length === 1
+                      const direct = flat ? mine : mine.filter((x) => !subOf(groupOf(x)))
+                      const subs = flat ? [] : c.groups.filter((g) => subOf(g.name))
+                      const o = isOpen(c.name)
+                      return (
+                        <section key={c.name} id={`wsadd-co-${i}`} className={'wsadd-co' + (o ? ' open' : '')}>
+                          <button type="button" className="wsadd-co-head" onClick={() => toggle(c.name)} aria-expanded={o}>
+                            <span className="wsadd-co-ico" style={{ background: nameColor(c.name) }}>{c.name.replace(/^（.*）$/, '·').slice(0, 1)}</span>
+                            <b data-no-i18n="">{c.name}</b>
+                            <span className="sub">{c.groups.length > 1 ? `${c.groups.length} 个分组 · ${c.n} 个仓库` : `${c.n} 个仓库`}</span>
+                            <small>{agoText(c.updated)}</small>
+                            <span className="wsadd-co-chev"><IconChevron /></span>
+                          </button>
+                          {o && (
+                            <div className="wsadd-repos flat">
+                              {subs.map((g) => (
+                                <button key={g.name} className="wsadd-repo grp" onClick={() => { setGrp(g.name); setQ('') }}>
+                                  <span className="wsadd-repo-ico">{subOf(g.name).slice(0, 1).toUpperCase()}</span>
+                                  <span className="wsadd-repo-main"><b data-no-i18n="">{subOf(g.name)}</b><small>{`${g.n} 个仓库`}</small></span>
+                                  <span className="wsadd-repo-meta"><small>{agoText(g.updated)}</small><span className="row-chev"><IconChevron /></span></span>
+                                </button>
+                              ))}
+                              {direct.slice(0, 30).map((x) => repoCard(x, flat ? subOf(groupOf(x)) : ''))}
+                              {direct.length > 30 && <span className="sub">{`还有 ${direct.length - 30} 个，搜一下名字`}</span>}
+                            </div>
+                          )}
+                        </section>
+                      )
+                    })}
+                  </div>
+                </>
+              ) : layered && !inGroup ? (
+                <div className="wsadd-tree">
+                  {companies.map((c) => {
+                    const xs = shown.filter((x) => companyOf(groupOf(x)) === c.name).sort(byRecent)
+                    return xs.length > 0 && (
+                      <section key={c.name} className="wsadd-co">
+                        <div className="wsadd-co-title">
+                          <span className="wsadd-co-ico sm" style={{ background: nameColor(c.name) }}>{c.name.replace(/^（.*）$/, '·').slice(0, 1)}</span>
+                          <span data-no-i18n="">{hl(c.name)}</span><span className="sub">{`${xs.length} 个`}</span>
+                        </div>
+                        <div className="wsadd-repos flat">
+                          {xs.slice(0, 40).map((x) => repoCard(x, subOf(groupOf(x))))}
+                          {xs.length > 40 && <span className="sub">{`还有 ${xs.length - 40} 个，多打几个字`}</span>}
+                        </div>
+                      </section>
+                    )
+                  })}
+                  {shown.length === 0 && <span className="sub">没搜到</span>}
                 </div>
               ) : (
                 <div className="wsadd-repos">
-                  {shown.slice(0, 80).map((x) => {
-                    const on = x.url === url
-                    const short = x.short ?? lastSeg(x.url)
-                    return (
-                      <button key={x.url} className={'wsadd-repo' + (on ? ' on' : '')} onClick={() => setUrl(x.url)}>
-                        <span className="wsadd-repo-ico">{on ? <IconCheck size={14} /> : short.slice(0, 1).toUpperCase()}</span>
-                        <span className="wsadd-repo-main"><b data-no-i18n="">{short}</b><small data-no-i18n="">{inGroup ? '' : x.group || ' '}</small></span>
-                        <span className="wsadd-repo-meta">{x.private && <span className="wsadd-tag">私有</span>}<small>{agoText(x.updated)}</small></span>
-                      </button>
-                    )
-                  })}
-                  {q && shown.length === 0 && <span className="sub">没搜到</span>}
+                  {shown.slice(0, 80).map((x) => repoCard(x, ''))}
+                  {terms.length > 0 && shown.length === 0 && <span className="sub">没搜到</span>}
                 </div>
               )}
-              {!showGroups && shown.length > 80 && <p className="hint">还有 {shown.length - 80} 个，搜一下名字</p>}
+              {!layered || inGroup ? shown.length > 80 && <p className="hint">还有 {shown.length - 80} 个，搜一下名字</p> : null}
             </>
           ) : (
             <input className="mono wsadd-url" value={url} onChange={(e) => setUrl(e.target.value.trim())} placeholder="https://github.com/you/app.git" autoFocus />

@@ -47,7 +47,8 @@ object Updater {
     suspend fun download(ctx: Context, l: Latest, onProgress: (Int) -> Unit = {}): File = withContext(Dispatchers.IO) {
         val dir = File(ctx.filesDir, "update").apply { mkdirs() }
         val f = File(dir, "opero-${l.code}.apk")
-        val url = if (l.url.startsWith("http")) l.url else (Api.store.server ?: "") + l.url
+        // 后台给的是相对地址（api/app/update/file?id=…，前面没有 /）：用 Api.abs 拼，别直接接在地址后面（会变成 …cnapi/…）
+        val url = Api.abs(l.url)
         // 自己那套 Opero 的下载地址要带设备令牌（安装包不公开）
         val req = Request.Builder().url(url).header("User-Agent", Api.userAgent)
             .apply { if (Api.isOwn(url)) Api.store.deviceToken?.let { header("Authorization", "Bearer $it") } }
