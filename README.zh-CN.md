@@ -1,7 +1,7 @@
 ![Opero](docs/images/logo.png)
 
 **你自己部署的 AI 开发团队，装在一个聊天 App 里。**
-Claude Code、Codex、Qwen Code、CodeBuddy 员工替你查 bug、改代码、发版本、管运维，手机上就能搞定。
+Claude Code、Codex、Qwen Code、CodeBuddy、Kimi、Qoder、MiniMax 员工替你查 bug、改代码、发版本、管运维，手机上就能搞定。
 
 [English](README.md) · **简体中文** · **[在线试用](https://opero.yimakeji.cn/demo)** · [官网](https://opero.yimakeji.cn)
 
@@ -66,7 +66,7 @@ Opero 不是又一个后台。它把你每天在 IDE、终端和十几个网页�
 ## 5 步上手
 
 1. **装好**：在一台 Linux 服务器上，让 Claude Code / Codex 照着 [INSTALL.md](INSTALL.md) 装，或者跑一条安装命令（见[安装](#安装)）。打开 `http://<服务器>:7300`，建主人账号。
-2. **接 AI 执行器**（应用 → AI 执行器）：一键装 Claude Code、Codex、Qwen Code 或 CodeBuddy Code；用订阅登录（Claude Pro / Max、ChatGPT Plus / Pro…）或者贴 API Key。每种怎么弄：[docs/AI执行器接入.md](docs/AI执行器接入.md)。
+2. **接 AI 执行器**（应用 → AI 执行器）：一键装 Claude Code、Codex、Qwen Code、CodeBuddy Code、Kimi Code、Qoder CLI 或 MiniMax Code；用订阅登录（Claude Pro / Max、ChatGPT Plus / Pro…）或者贴 API Key。每种怎么弄：[docs/AI执行器接入.md](docs/AI执行器接入.md)。
 3. **接服务器**（应用 → 服务器和 Agent）：生成一条 Agent 安装命令，在每台服务器上用 root 跑一下。Agent 只主动连出，不开端口。
 4. **接项目**：贴仓库地址和令牌。Opero 拉下代码，建一个项目员工，它已经知道代码、文档和交接。
 5. **说一句话**：「把这个项目的编译和发布配好」「修一下截图里这个 bug」「在 web-02 上加一个测试环境」。员工用工具做完告诉你；只有该你决定的地方，你点一下。
@@ -122,7 +122,7 @@ Opero 不是又一个后台。它把你每天在 IDE、终端和十几个网页�
 - 在哪看到就在哪改：点名字、职位、头像就能改。
 
 **AI 执行器**
-- Claude Code、Codex、Qwen Code、CodeBuddy Code，在 Opero 这台或任何装了 Agent 的服务器上一键安装。
+- Claude Code、Codex、Qwen Code、CodeBuddy Code、Kimi Code、Qoder CLI、MiniMax Code，在 Opero 这台或任何装了 Agent 的服务器上一键安装。
 - 每种都能存多个账号：Claude 订阅登录或 setup-token、Codex 用 ChatGPT 登录（设备码）或 `auth.json`、API Key（可带自己的接口地址）；默认账号、员工指定账号、一个账号用量到上限自动换下一个。
 - 服务器连不上 AI 服务商时，经另一台服务器出去（网络出口）。
 
@@ -156,6 +156,9 @@ Opero 不是又一个后台。它把你每天在 IDE、终端和十几个网页�
 | Codex | OpenAI | ChatGPT 账号（设备码）、`auth.json` 或 API Key | ChatGPT 套餐或按量 | 要 |
 | Qwen Code | 阿里（通义） | 百炼 API Key | 按量 | 不用 |
 | CodeBuddy Code | 腾讯 | CodeBuddy API Key（标准版及以上） | 套餐积分 | 不用 |
+| Kimi Code | 月之暗面 | Kimi 会员的 Key，或开放平台 Key | 会员额度或按量 | 不用 |
+| Qoder CLI | 阿里（Qoder 国内版） | 个人访问令牌 | Qoder 套餐额度 | 不用 |
+| MiniMax Code | MiniMax | MiniMax API Key | 按量 | 不用 |
 
 每种的 Key 去哪拿、要什么套餐、先打开什么设置：[docs/AI执行器接入.md](docs/AI执行器接入.md)。
 

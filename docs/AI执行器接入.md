@@ -74,6 +74,37 @@ auth.json 里是登录令牌，当密码对待：别发到聊天群、别提交�
 
 CodeBuddy 按积分扣费（不同模型扣得不一样），剩多少在「套餐与用量」里看。
 
+## Kimi Code（月之暗面）
+
+要什么：Kimi 会员（含 Kimi Code 额度，[看会员价格](https://www.kimi.com/membership/pricing)），或者 Kimi 开放平台的按量 Key。
+
+步骤：
+1. 会员：打开 [kimi.com/code/console](https://www.kimi.com/code/console)，登录 → 新建 API Key → 复制。
+2. 按量：在 [platform.moonshot.cn](https://platform.moonshot.cn/console/api-keys) 建 Key，加账号时点「换接口地址 / 默认模型」，接口地址填 `https://api.moonshot.cn/v1`，模型填开放平台的模型名。
+3. 贴进来，点「加上」，再点「试一下」。
+
+注意：无界面跑时 Kimi Code 一律全自动（问不了你），审核方式里的「每步都问」「命令要问」也会直接做；危险命令照样由 Opero 的命令拦截管着。
+
+## Qoder CLI（阿里 Qoder 国内版）
+
+要什么：Qoder 国内版（[qoder.cn](https://qoder.cn)）账号，用账号里的额度（[看套餐](https://qoder.cn/pricing)）。
+
+步骤：
+1. 打开 [qoder.cn/account/integrations](https://qoder.cn/account/integrations)，登录 → 新建个人访问令牌（Personal Access Token）→ 复制。
+2. 贴进来，点「加上」，再点「试一下」。
+
+注意：无界面跑时要你确认的操作一律不做：「每步都问」等于只看不改，「命令要问」能改文件但跑不了命令；干活选「自动」。
+
+## MiniMax Code
+
+要什么：MiniMax 开放平台的 API Key（[platform.minimaxi.com](https://platform.minimaxi.com/console/keys)）。
+
+步骤：
+1. 打开 [platform.minimaxi.com/console/keys](https://platform.minimaxi.com/console/keys)，登录 → 创建新的 API Key → 复制。
+2. 贴进来，点「加上」，再点「试一下」。
+
+注意：MiniMax Code 只认它自己配置文件里的 Key，Opero 每次起进程时写进员工自己的配置目录（`~/.opero/minimax/<员工>/`，只有 AI 用户能读）。无界面跑时问不了你：「只看不改」= 关掉权限，「自动」= 全放开，别的用它的智能模式。
+
 ## 出问题时
 
 | 现象 | 怎么办 |

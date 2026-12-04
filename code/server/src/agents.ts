@@ -141,7 +141,7 @@ export function health(sv: Server, b: any, ip?: string) {
   const next: Server = {
     ...sv, lastSeen: Date.now(), online: true, error: undefined, ip: ip || sv.ip, sys: cleanSys(b.sys) ?? sv.sys,
     cpu: num(b.cpu), mem: num(b.mem), disk: num(b.disk), os: String(b.os || sv.os || ''), agentVersion: String(b.version || sv.agentVersion || ''),
-    executors: b.executors && typeof b.executors === 'object' ? { claude: b.executors.claude ?? null, codex: b.executors.codex ?? null, qwen: b.executors.qwen ?? null, codebuddy: b.executors.codebuddy ?? null } : sv.executors,
+    executors: b.executors && typeof b.executors === 'object' ? Object.fromEntries(['claude', 'codex', 'qwen', 'codebuddy', 'kimi', 'qoder', 'minimax'].map((k) => [k, typeof b.executors[k] === 'string' ? String(b.executors[k]).slice(0, 80) : null])) : sv.executors,
     // 那台本机的出口代理（只听 127.0.0.1）：端口和口令，给跑在那台的执行器配 HTTPS_PROXY
     proxyPort: Number(b.proxy?.port) || sv.proxyPort, proxyToken: typeof b.proxy?.token === 'string' ? b.proxy.token : sv.proxyToken,
   }

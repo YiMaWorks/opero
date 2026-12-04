@@ -84,13 +84,19 @@ const MIRROR = 'https://registry.npmmirror.com'
 export function startInstall(executor: runner.ExecKind, host = hosts.LOCAL): Job {
   if (job && (job.state === 'running' || job.state === 'waitCode' || job.state === 'waitDevice' || job.state === 'verifying')) throw new Error('正在做另一件事，等它做完')
   job = { id: uid('j'), type: 'install', executor, host, state: 'running', log: '', started: Date.now() }
-  // 国产的（Qwen Code、CodeBuddy Code）先走国内镜像
+  // 国产的（Qwen Code、CodeBuddy Code、Kimi Code、Qoder CLI、MiniMax Code）先走国内镜像
   const steps = executor === 'claude'
     ? [['用官方安装脚本装 Claude Code', CLAUDE_OFFICIAL], ['官方脚本没成功，改用 npm 装', NPM('@anthropic-ai/claude-code', 'claude')], ['再试国内镜像', NPM('@anthropic-ai/claude-code', 'claude', MIRROR)]]
     : executor === 'qwen'
       ? [['用 npm 装 Qwen Code（国内镜像）', NPM('@qwen-code/qwen-code', 'qwen', MIRROR)], ['再试官方源', NPM('@qwen-code/qwen-code', 'qwen')]]
       : executor === 'codebuddy'
         ? [['用 npm 装 CodeBuddy Code（国内镜像）', NPM('@tencent-ai/codebuddy-code', 'codebuddy', MIRROR)], ['再试官方源', NPM('@tencent-ai/codebuddy-code', 'codebuddy')]]
+      : executor === 'kimi'
+        ? [['用 npm 装 Kimi Code（国内镜像）', NPM('@moonshot-ai/kimi-code', 'kimi', MIRROR)], ['再试官方源', NPM('@moonshot-ai/kimi-code', 'kimi')]]
+      : executor === 'qoder'
+        ? [['用 npm 装 Qoder CLI 国内版（国内镜像）', NPM('@qodercn-ai/qoderclicn', 'qodercn', MIRROR)], ['再试官方源', NPM('@qodercn-ai/qoderclicn', 'qodercn')]]
+      : executor === 'minimax'
+        ? [['用 npm 装 MiniMax Code（国内镜像）', NPM('@minimax-ai/code', 'mcode', MIRROR)], ['再试官方源', NPM('@minimax-ai/code', 'mcode')]]
         : [['用 npm 装 Codex', NPM('@openai/codex', 'codex')], ['再试国内镜像', NPM('@openai/codex', 'codex', MIRROR)]]
   const bin = hosts.execBin(executor, host)
   ;(async () => {

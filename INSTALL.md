@@ -87,7 +87,7 @@ Tell the user to open the address and:
    2. **开始登录** (log in): click "打开登录页", sign in to the Claude account in the browser, click **Authorize**, copy the code shown, paste it back and click "提交". Opero verifies it and stores the token encrypted. (Or choose "API Key" and paste a key from console.anthropic.com.)
    3. **让它回一句话** (test): it should answer within a few seconds.
 
-   The same page also connects Codex (ChatGPT subscription via device code, a pasted `auth.json`, or an OpenAI API key), Qwen Code (Alibaba Bailian API key) and CodeBuddy Code (Tencent, Standard plan or above). Step-by-step guide for each, including which plans are required: [docs/AI执行器接入.md](docs/AI执行器接入.md).
+   The same page also connects Codex (ChatGPT subscription via device code, a pasted `auth.json`, or an OpenAI API key), Qwen Code (Alibaba Bailian API key), Kimi Code (Moonshot key), Qoder CLI (Qoder China personal access token), MiniMax Code (MiniMax API key) and CodeBuddy Code (Tencent, Standard plan or above). Step-by-step guide for each, including which plans are required: [docs/AI执行器接入.md](docs/AI执行器接入.md).
 3. Create employees, then chat.
 
 ## 6. More servers (Opero Agent)

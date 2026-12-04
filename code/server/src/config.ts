@@ -31,6 +31,9 @@ export const cfg = {
   codexBin: env.OPERO_CODEX_BIN || 'codex',
   qwenBin: env.OPERO_QWEN_BIN || 'qwen',
   codebuddyBin: env.OPERO_CODEBUDDY_BIN || 'codebuddy',
+  kimiBin: env.OPERO_KIMI_BIN || 'kimi',
+  qoderBin: env.OPERO_QODER_BIN || 'qodercn',
+  minimaxBin: env.OPERO_MINIMAX_BIN || 'mcode',
   /** 每轮最多多少步（Claude Code --max-turns） */
   maxTurns: Number(env.OPERO_MAX_TURNS || 200),
 }

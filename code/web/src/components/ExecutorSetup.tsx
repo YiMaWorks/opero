@@ -1,6 +1,7 @@
 // 接 AI 执行器（傻瓜式）：① 一键安装 ② 网络出口（只 Claude / Codex）③ 登录 = 加账号 ④ 测试。
 // 登录：Claude 订阅点按钮 → 浏览器里批准 → 贴回授权码，或者直接贴订阅令牌 / API Key（可带自己的接口地址）；Codex 贴 OpenAI API Key；
-// Qwen Code 贴百炼 API Key（可换接口地址、默认模型）；CodeBuddy Code 贴 CodeBuddy API Key（国内站 / 国际站）。
+// Qwen Code 贴百炼 API Key（可换接口地址、默认模型）；CodeBuddy Code 贴 CodeBuddy API Key（国内站 / 国际站）；
+// Kimi Code 贴 Kimi 会员的 Key（或开放平台的，换接口地址）；Qoder CLI 贴个人访问令牌；MiniMax Code 贴 MiniMax API Key。
 // 每种方式都是新加一个账号，每种执行器都能存好几个，设默认、改名、改接口地址、去掉。
 // 全程不用碰服务器命令行；安装、登录都由 Opero 在服务器上替你做（code/server/src/executors.ts）。
 import { useEffect, useRef, useState } from 'react'
@@ -8,10 +9,11 @@ import { call } from '../live'
 import { toast, useStore } from '../store'
 import { Field, Segmented } from './ui'
 import { IconCheck } from './icons'
+import { ExternalLink } from 'lucide-react'
 import { EXECUTORS, execKind, type ExecKind, type ExecName } from '../work'
 
 export interface AiInfo {
-  aiUser: string; isolated: boolean; claude: string | null; codex: string | null; qwen?: string | null; codebuddy?: string | null
+  aiUser: string; isolated: boolean; claude: string | null; codex: string | null; qwen?: string | null; codebuddy?: string | null; kimi?: string | null; qoder?: string | null; minimax?: string | null
   claudeKey: boolean; claudeBaseUrl: string; codexKey: boolean; codexBaseUrl: string
   /** 网络出口：'' = 直连；local = 经 Opero 这台；服务器编号 = 经那台 Agent */
   claudeEgress?: string; codexEgress?: string
@@ -19,6 +21,11 @@ export interface AiInfo {
   codexAccounts?: AiAccount[]
   qwenAccounts?: AiAccount[]
   codebuddyAccounts?: AiAccount[]
+  kimiAccounts?: AiAccount[]
+  qoderAccounts?: AiAccount[]
+  minimaxAccounts?: AiAccount[]
+  /** Kimi Code 不填接口地址 / 模型时用的 */
+  kimiBase?: string; kimiModel?: string
   /** Qwen Code 不填接口地址 / 模型时用的（百炼、qwen3-coder-plus） */
   qwenBase?: string; qwenModel?: string
 }
@@ -31,20 +38,31 @@ export const execState = (info: AiInfo | null | undefined, k: ExecKind) => ({
   loggedIn: !!info && (k === 'claude' ? info.claudeKey : k === 'codex' ? info.codexKey : (info[`${k}Accounts`]?.length ?? 0) > 0),
 })
 
-/** 选执行器：2×2 的小卡片（名字、谁家的、一句话；给了 info 就标装没装、登没登录） */
+/** 执行器的图标（各家官方的，放在 public/exec/；白底小方块，深色主题下也看得清） */
+export function ExecLogo({ kind, size = 32 }: { kind: ExecKind; size?: number }) {
+  const x = EXECUTORS.find((e) => e.kind === kind)
+  return <span className="exec-logo" style={{ width: size, height: size }}>{x && <img src={`${import.meta.env.BASE_URL}exec/${x.logo}`} alt="" width={size - 8} height={size - 8} loading="lazy" />}</span>
+}
+
+/** 选执行器：一排排小卡片（图标、名字、谁家的、装没装；右上角「官网」）；compact = 员工设置里的紧凑版 */
 export function ExecPicker({ value, onChange, info, compact }: { value: string; onChange: (v: ExecName) => void; info?: AiInfo | null; compact?: boolean }) {
   const cur = execKind(value)
   return (
     <div className={'exec-pick' + (compact ? ' compact' : '')} role="radiogroup">
       {EXECUTORS.map((x) => {
         const st = info ? execState(info, x.kind) : null
+        const ready = !!(st?.installed && st.loggedIn)
         return (
-          <button key={x.value} type="button" role="radio" aria-checked={cur === x.kind} className={cur === x.kind ? 'on' : ''} onClick={() => onChange(x.value)}>
-            <b>{x.value}</b>
-            <span>{x.vendor}</span>
-            {!compact && <small>{st ? (st.installed ? (st.loggedIn ? '能用了' : '装好了 · 还没登录') : '还没装') : x.desc}</small>}
-            {st?.installed && st.loggedIn && <i className="exec-pick-ok"><IconCheck size={12} /></i>}
-          </button>
+          <div key={x.value} role="radio" tabIndex={0} aria-checked={cur === x.kind} className={'exec-card' + (cur === x.kind ? ' on' : '')}
+            onClick={() => onChange(x.value)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onChange(x.value) } }}>
+            <span className="exec-card-logo"><ExecLogo kind={x.kind} size={compact ? 28 : 34} />{ready && <i className="exec-pick-ok"><IconCheck size={10} /></i>}</span>
+            <span className="exec-card-main">
+              <b>{x.value}</b>
+              <span>{x.vendor}</span>
+              {!compact && <small className={ready ? 'ok' : ''}>{st ? (st.installed ? (st.loggedIn ? '能用了' : '装好了 · 还没登录') : '还没装') : x.desc}</small>}
+            </span>
+            {!compact && <a className="exec-site" href={x.site} target="_blank" rel="noreferrer" title={`打开 ${x.value} 官网`} onClick={(e) => e.stopPropagation()}>官网<ExternalLink size={11} /></a>}
+          </div>
         )
       })}
     </div>
@@ -217,7 +235,7 @@ export function ExecutorSetup({ info, reload, onReady, host = 'local' }: { info:
   // 「凭证 → AI」里已经存的 Key：点一下加成一个账号，不用再贴
   const allCreds = useStore((s) => s.credentials)
   const accts = info[`${kind}Accounts`] ?? []
-  const KEY_RE: Record<ExecKind, RegExp> = { claude: /anthropic/i, codex: /openai/i, qwen: /qwen|dashscope|百炼|通义/i, codebuddy: /codebuddy/i }
+  const KEY_RE: Record<ExecKind, RegExp> = { claude: /anthropic/i, codex: /openai/i, qwen: /qwen|dashscope|百炼|通义/i, codebuddy: /codebuddy/i, kimi: /kimi|moonshot|月之暗面/i, qoder: /qoder/i, minimax: /minimax/i }
   const savedKeys = allCreds.filter((c) => c.group === 'AI' && c.hasSecret !== false && !accts.some((a) => a.id === c.id) && KEY_RE[kind].test(claude || codex ? c.kind : `${c.kind} ${c.name}`))
   const useSaved = async (id: string) => {
     setBusy('save')
@@ -239,7 +257,7 @@ export function ExecutorSetup({ info, reload, onReady, host = 'local' }: { info:
     setBusy('save')
     const r = await call('POST', '/api/ai/accounts', {
       executor: kind, value: v, name: name.trim() || undefined, baseUrl: base.trim() || undefined, makeDefault: true, host,
-      region: kind === 'codebuddy' ? region : undefined, model: kind === 'qwen' ? model.trim() || undefined : undefined,
+      region: kind === 'codebuddy' ? region : undefined, model: kind === 'qwen' || kind === 'kimi' ? model.trim() || undefined : undefined,
     }, '已加一个账号')
     setBusy('')
     if (r) { setKey(''); setName(''); setBase(''); setModel(''); await reload(); void runTest() } // 加好了直接试一下
@@ -345,12 +363,14 @@ export function ExecutorSetup({ info, reload, onReady, host = 'local' }: { info:
             <KeyGuide kind={kind} region={region} />
             {kind === 'codebuddy' && <Field label="哪个站" hint="账号在哪个站注册的就选哪个"><Segmented value={region} onChange={setRegion} options={[{ value: 'cn', label: '国内站 codebuddy.cn' }, { value: 'intl', label: '国际站 codebuddy.ai' }]} /></Field>}
             {savedKeys.length > 0 && <Field label="或者用「凭证」里已经存的"><div className="chips">{savedKeys.map((c) => <button key={c.id} type="button" className="chip" disabled={busy === 'save'} onClick={() => useSaved(c.id)}>{c.name}</button>)}</div></Field>}
-            <Field label={claude ? '订阅令牌或 API Key' : 'API Key'}>
-              <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={claude ? 'sk-ant-…' : kind === 'codebuddy' ? '贴进来' : 'sk-…'} autoComplete="new-password" onKeyDown={(e) => e.key === 'Enter' && addPasted()} />
+            <Field label={claude ? '订阅令牌或 API Key' : kind === 'qoder' ? '个人访问令牌' : 'API Key'}>
+              <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={claude ? 'sk-ant-…' : kind === 'codebuddy' || kind === 'qoder' || kind === 'minimax' ? '贴进来' : 'sk-…'} autoComplete="new-password" onKeyDown={(e) => e.key === 'Enter' && addPasted()} />
             </Field>
             <Field label="名字（可选）" hint="比如是谁的账号、给哪个项目用"><input value={name} onChange={(e) => setName(e.target.value)} placeholder={ACCT_PH[kind]} /></Field>
-            <button type="button" className="btn ghost sm" onClick={() => setAdv(!adv)}>{adv ? '收起' : kind === 'qwen' ? '换接口地址 / 默认模型？' : '这个账号走代理 / 中转？'}</button>
-            {adv && <Field label="这个账号的接口地址" hint={kind === 'qwen' ? '不填用百炼北京地域；新加坡地域的 Key 填 https://dashscope-intl.aliyuncs.com/compatible-mode/v1，也能填别的 OpenAI 兼容接口（ModelScope、自建 vLLM…）' : '不填用官方的；填了就按 API Key 的方式调（每个账号可以不一样）'}>
+            {kind !== 'qoder' && kind !== 'minimax' && <button type="button" className="btn ghost sm" onClick={() => setAdv(!adv)}>{adv ? '收起' : kind === 'qwen' || kind === 'kimi' ? '换接口地址 / 默认模型？' : '这个账号走代理 / 中转？'}</button>}
+            {adv && kind === 'kimi' && <Field label="这个账号的接口地址" hint="不填用 Kimi 会员的编程接口；开放平台按量的 Key 填 https://api.moonshot.cn/v1"><input value={base} onChange={(e) => setBase(e.target.value)} placeholder={info.kimiBase ?? 'https://api.kimi.com/coding/v1'} /></Field>}
+            {adv && kind === 'kimi' && <Field label="默认模型" hint="员工没单独选模型时用它；开放平台的 Key 要填那边的模型名"><input value={model} onChange={(e) => setModel(e.target.value)} placeholder={info.kimiModel ?? 'kimi-for-coding'} /></Field>}
+            {adv && kind !== 'kimi' && <Field label="这个账号的接口地址" hint={kind === 'qwen' ? '不填用百炼北京地域；新加坡地域的 Key 填 https://dashscope-intl.aliyuncs.com/compatible-mode/v1，也能填别的 OpenAI 兼容接口（ModelScope、自建 vLLM…）' : '不填用官方的；填了就按 API Key 的方式调（每个账号可以不一样）'}>
               <input value={base} onChange={(e) => setBase(e.target.value)} placeholder={codex ? 'https://api.openai.com/v1' : kind === 'qwen' ? info.qwenBase ?? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : kind === 'codebuddy' ? '一般不用填' : 'https://api.anthropic.com'} /></Field>}
             {adv && kind === 'qwen' && <Field label="默认模型" hint="员工没单独选模型时用它"><input value={model} onChange={(e) => setModel(e.target.value)} placeholder={info.qwenModel ?? 'qwen3-coder-plus'} /></Field>}
             <button className="btn primary" disabled={busy === 'save'} onClick={addPasted}>{busy === 'save' ? '保存中…' : '加上'}</button>
@@ -460,6 +480,52 @@ function KeyGuide({ kind, region }: { kind: ExecKind; region: 'cn' | 'intl' }) {
       <p className="field-hint">点不了「创建」：子账号（RAM 用户）要主账号或业务空间管理员给权限。一个账号每个地域最多 50 个 Key。</p>
     </>
   )
+  if (kind === 'kimi') return (
+    <>
+      <div className="exec-need">
+        <b>要什么</b>
+        <ul>
+          <li>Kimi 会员（含 Kimi Code 额度），或者 Kimi 开放平台的按量 Key。<a href="https://www.kimi.com/membership/pricing" target="_blank" rel="noreferrer">看会员价格 ↗</a></li>
+          <li>无界面跑时 Kimi Code 一律全自动（问不了你）：「每步都问」「命令要问」也会直接做，Opero 的命令拦截照样管着危险操作。</li>
+        </ul>
+      </div>
+      <ol className="exec-howto">
+        <li>会员：打开 <a href="https://www.kimi.com/code/console" target="_blank" rel="noreferrer">kimi.com/code/console</a>，登录 → 新建 API Key → 复制</li>
+        <li>按量：打开 <a href="https://platform.moonshot.cn/console/api-keys" target="_blank" rel="noreferrer">platform.moonshot.cn</a> 建 Key，下面「换接口地址」填 <code>https://api.moonshot.cn/v1</code>，模型填那边的</li>
+        <li>贴到下面，点「加上」</li>
+      </ol>
+    </>
+  )
+  if (kind === 'qoder') return (
+    <>
+      <div className="exec-need">
+        <b>要什么</b>
+        <ul>
+          <li>Qoder 国内版（qoder.cn）账号，用 Qoder 账号里的额度。<a href="https://qoder.cn/pricing" target="_blank" rel="noreferrer">看套餐 ↗</a></li>
+          <li>无界面跑时要你确认的操作一律不做：「每步都问」等于只看不改，「命令要问」能改文件但跑不了命令；干活选「自动」。</li>
+        </ul>
+      </div>
+      <ol className="exec-howto">
+        <li>打开 <a href="https://qoder.cn/account/integrations" target="_blank" rel="noreferrer">qoder.cn/account/integrations</a>，登录 → 新建个人访问令牌（Personal Access Token）→ 复制</li>
+        <li>贴到下面，点「加上」</li>
+      </ol>
+    </>
+  )
+  if (kind === 'minimax') return (
+    <>
+      <div className="exec-need">
+        <b>要什么</b>
+        <ul>
+          <li>MiniMax 开放平台的 API Key（按量计费）。<a href="https://platform.minimaxi.com/subscribe/coding-plan" target="_blank" rel="noreferrer">看价格 ↗</a></li>
+          <li>无界面跑时问不了你：「只看不改」= 关掉权限，「自动」= 全放开，别的按它的智能模式。</li>
+        </ul>
+      </div>
+      <ol className="exec-howto">
+        <li>打开 <a href="https://platform.minimaxi.com/console/keys" target="_blank" rel="noreferrer">platform.minimaxi.com/console/keys</a>，登录 → 创建新的 API Key → 复制</li>
+        <li>贴到下面，点「加上」</li>
+      </ol>
+    </>
+  )
   const cn = region !== 'intl'
   return (
     <>
@@ -480,7 +546,7 @@ function KeyGuide({ kind, region }: { kind: ExecKind; region: 'cn' | 'intl' }) {
   )
 }
 
-const ACCT_PH: Record<ExecKind, string> = { claude: 'Claude 的 API Key', codex: 'Codex 的 OpenAI API Key', qwen: 'Qwen Code 的百炼 API Key', codebuddy: 'CodeBuddy 的 API Key' }
+const ACCT_PH: Record<ExecKind, string> = { claude: 'Claude 的 API Key', codex: 'Codex 的 OpenAI API Key', qwen: 'Qwen Code 的百炼 API Key', codebuddy: 'CodeBuddy 的 API Key', kimi: 'Kimi Code 的 Key', qoder: 'Qoder 的访问令牌', minimax: 'MiniMax 的 API Key' }
 
 /** 网络出口：服务器连不上 Anthropic / OpenAI（比如国内）时，让执行器的请求经另一台 Agent（比如海外那台）出去；那台不用开端口 */
 function EgressStep({ n, exec, host, info, reload }: { n: number; exec: 'Claude Code' | 'Codex'; host: string; info: AiInfo; reload: () => Promise<unknown> }) {

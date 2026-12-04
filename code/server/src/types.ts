@@ -15,7 +15,7 @@ export interface Employee {
   title: string
   prompt: string
   persona?: string
-  executor: string // 'Claude Code' | 'Codex' | 'Qwen Code' | 'CodeBuddy Code'
+  executor: string // 'Claude Code' | 'Codex' | 'Qwen Code' | 'CodeBuddy Code' | 'Kimi Code' | 'Qoder CLI' | 'MiniMax Code'
   host: string
   workspace: string // 项目 id；空 = 在自己的目录里干活
   menus: string[]
@@ -148,7 +148,7 @@ export interface Server {
   joinedAt?: number
   lastSeen?: number
   agentUrl?: string
-  executors?: { claude?: string | null; codex?: string | null; qwen?: string | null; codebuddy?: string | null }
+  executors?: { claude?: string | null; codex?: string | null; qwen?: string | null; codebuddy?: string | null; kimi?: string | null; qoder?: string | null; minimax?: string | null }
   /** 机器信息：Agent 每次心跳报、Opero 这台自己读（主机名、系统、内核、CPU、内存 / 磁盘大小、内网地址、开机时长） */
   sys?: SysInfo
   /** Agent 那台本机出口代理（127.0.0.1）的端口和口令 */
@@ -243,6 +243,42 @@ export interface Workspace {
   budget?: number
   /** 编译组件（网页、安卓、后台…）：每个有自己的模板、命令、在哪编、流水线（build.ts）；发布目标选发哪个 */
   builds?: BuildComp[]
+  /** 项目日志：扫哪些日志、扫到的问题交给谁（logwatch.ts） */
+  logWatch?: LogWatch
+}
+
+/** 项目 → 日志：Opero 每分钟经 Agent / SSH 读新增的部分，扫到问题记进问题清单、交给负责的员工 */
+export interface LogWatch {
+  on: boolean
+  /** 负责的员工：扫到的问题都交给它 */
+  employee?: string
+  logs: ProjectLog[]
+  /** 登记的要盯的问题（默认那条「ERROR / FATAL 级别」不在这里，按 levelRule 开关） */
+  rules: LogRule[]
+  /** 默认规则：按行首级别 / JSON level 认 ERROR、FATAL（关掉就只认登记的） */
+  levelRule: boolean
+  /** 不管的：日志里有这些字的不算（「以后不管这个」也加在这里） */
+  ignores: string[]
+}
+export interface ProjectLog {
+  id: string
+  server: string
+  /** file = 文件（可带 *）；dir = 目录里的 *.log；service = systemd 服务；docker = 容器 */
+  kind: 'file' | 'dir' | 'service' | 'docker'
+  path: string
+  /** 测试环境只记进问题清单，不交给员工、不提醒 */
+  env: '生产' | '测试'
+  note?: string
+}
+export interface LogRule {
+  id: string
+  name: string
+  /** 关键词；/.../ 写正则 */
+  match: string
+  level: 'critical' | 'high' | 'normal'
+  /** 命中了但有这些字的不算 */
+  exclude?: string
+  on: boolean
 }
 
 /** 发布环境：发哪个编译组件、发到哪几台、部署目录、包里的部署脚本 / 部署命令、签不签名、发完检查哪个地址、留几个版本、员工能不能自己发 */
@@ -326,6 +362,8 @@ export interface Issue {
   fixer?: string
   ignoreUntil?: number
   note?: string
+  /** 项目日志扫描扫到的：哪条日志（ProjectLog.id） */
+  log?: string
 }
 
 export interface Device { id: string; name: string; platform: string; appVersion?: string; tokenHash: string; enabled: boolean; paired: number; seen?: number

@@ -75,6 +75,9 @@ export function gitHosts(cred: string, args: string[]): string[] {
 }
 /** user：临时换一个用户名（有的平台令牌配什么用户名都行，配错了退回 x-access-token 再试） */
 export async function git(args: string[], opts: { cwd?: string; cred?: string; timeoutMs?: number; host?: string; user?: string } = {}): Promise<{ code: number; out: string }> {
+  // 没给工作目录（项目还没拉下来、数据里 dir 是空的）：不能在 Opero 自己的进程目录里跑——那可能是 Opero 自己的仓库，会被当成项目提交
+  const sub = args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '-c' && args[i - 1] !== '-C')
+  if (!repoDirOf(args, opts.cwd) && !['clone', 'init', 'ls-remote', 'version'].includes(sub ?? '')) return { code: 1, out: '没有工作目录：这个项目的代码还没拉下来' }
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' }
   let secret: string | undefined
   if (opts.cred) {

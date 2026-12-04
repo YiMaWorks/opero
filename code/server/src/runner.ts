@@ -10,7 +10,8 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { cfg, MCP_SCRIPT } from './config.ts'
 import { all, get, kvGet, kvSet, put, uid } from './db.ts'
-import { emit, push } from './bus.ts'
+import { emit } from './bus.ts'
+import { notifySafe } from './notifyhub.ts'
 import { addMsg, delMsg, empSays, getMsg, monthCost, monthCostOf, patchMsg, patchSession, recordRun, sessionFor, system } from './chat.ts'
 import { getSecret, scrub, setSecret } from './vault.ts'
 import type { Card, CardAction, Credential, Employee, Server, Session, Workspace } from './types.ts'
@@ -32,7 +33,7 @@ interface Live {
   sid: string
   runId: string
   token: string
-  kind: 'claude' | 'codex'
+  kind: Driver
   /** 具体是哪种执行器（kind 是驱动方式） */
   exec: ExecKind
   host: string
@@ -91,11 +92,20 @@ export const workingList = () => [...live.keys()]
 export interface AiConf { claudeCred?: string; claudeAccounts?: string[]; claudeBaseUrl?: string; codexCred?: string; codexAccounts?: string[]; codexBaseUrl?: string; claudeEgress?: string; codexEgress?: string
   /** 其它执行器（Qwen Code、CodeBuddy Code…）的账号列表和默认账号 */
   accounts?: Partial<Record<ExecKind, string[]>>; defaults?: Partial<Record<ExecKind, string>> }
-/** 执行器种类。驱动方式两种：Codex（codex exec）；其它都是 Claude Code 式的 stream-json（Qwen Code、CodeBuddy Code 的事件和 Claude Code 一样） */
-export type ExecKind = 'claude' | 'codex' | 'qwen' | 'codebuddy'
-export const EXEC_NAMES: Record<ExecKind, string> = { claude: 'Claude Code', codex: 'Codex', qwen: 'Qwen Code', codebuddy: 'CodeBuddy Code' }
-export const kindOf = (executor?: string): ExecKind => { const s = String(executor ?? ''); return /codex/i.test(s) ? 'codex' : /qwen/i.test(s) ? 'qwen' : /codebuddy/i.test(s) ? 'codebuddy' : 'claude' }
-export const driverOf = (k: ExecKind): 'claude' | 'codex' => (k === 'codex' ? 'codex' : 'claude')
+/** 执行器种类。驱动方式：Claude Code 式的 stream-json（Claude Code、Qwen Code、CodeBuddy Code、Qoder CLI，一个进程收好几句）；
+ *  Codex（codex exec --json）；Kimi Code（kimi -p，OpenAI 消息式的 JSONL）；MiniMax Code（mcode exec，类 Codex 的事件）。后三种一句一个进程，靠会话编号接着做 */
+export type ExecKind = 'claude' | 'codex' | 'qwen' | 'codebuddy' | 'kimi' | 'qoder' | 'minimax'
+export const EXEC_KINDS: ExecKind[] = ['claude', 'codex', 'qwen', 'codebuddy', 'kimi', 'qoder', 'minimax']
+export const EXEC_NAMES: Record<ExecKind, string> = { claude: 'Claude Code', codex: 'Codex', qwen: 'Qwen Code', codebuddy: 'CodeBuddy Code', kimi: 'Kimi Code', qoder: 'Qoder CLI', minimax: 'MiniMax Code' }
+export const kindOf = (executor?: string): ExecKind => {
+  const s = String(executor ?? '')
+  return /codex/i.test(s) ? 'codex' : /qwen/i.test(s) ? 'qwen' : /codebuddy/i.test(s) ? 'codebuddy' : /kimi/i.test(s) ? 'kimi' : /qoder/i.test(s) ? 'qoder' : /minimax|mcode/i.test(s) ? 'minimax' : 'claude'
+}
+export type Driver = 'claude' | 'codex' | 'kimi' | 'minimax'
+export const driverOf = (k: ExecKind): Driver => (k === 'codex' || k === 'kimi' || k === 'minimax' ? k : 'claude')
+/** Kimi Code 默认走会员的编程接口（Kimi Code 会员的 Key）；开放平台按量的 Key 把接口地址改成 https://api.moonshot.cn/v1 */
+export const KIMI_BASE = 'https://api.kimi.com/coding/v1'
+export const KIMI_MODEL = 'kimi-for-coding'
 /** Qwen Code 默认走阿里云百炼的 OpenAI 兼容接口（按量计费的 API Key；Coding Plan 不许接自动化） */
 export const QWEN_BASE = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
 export const QWEN_MODEL = 'qwen3-coder-plus'
@@ -329,6 +339,15 @@ const CODEX_PREP = [
 export function codexCmd(bin: string, args: string[], env: Record<string, string>): [string, string[]] {
   return env.OPERO_CODEX_ACCT ? ['bash', ['-c', CODEX_PREP, bin, ...args]] : [bin, args]
 }
+/** Kimi Code：配置都在 KIMI_CODE_HOME（每个员工一个，会话也在里面，接着做要同一个）。起进程前写 MCP 配置和追加的规矩
+ *  （SYSTEM.md 里 ${base_prompt} = 它自己的默认提示，后面接 Opero 的规矩）；内容经环境变量带过去，不进命令行 */
+const KIMI_PREP = 'export KIMI_CODE_HOME="$HOME/.opero/kimi/$OPERO_EMP_ID"; mkdir -p "$KIMI_CODE_HOME" && chmod 700 "$KIMI_CODE_HOME" && printf %s "$OPERO_PREP_MCP" > "$KIMI_CODE_HOME/mcp.json" && printf "%s\\n\\n%s" \'${base_prompt}\' "$OPERO_PREP_SYS" > "$KIMI_CODE_HOME/SYSTEM.md" && unset OPERO_PREP_MCP OPERO_PREP_SYS && exec "$0" "$@"'
+/** MiniMax Code：Key 只认数据目录里的 config.yaml（不能走环境变量），MCP 配置也在那里；每个员工一个 MINIMAX_DATA_DIR */
+const MINIMAX_PREP = 'export MINIMAX_DATA_DIR="$HOME/.opero/minimax/$OPERO_EMP_ID"; mkdir -p "$MINIMAX_DATA_DIR" && chmod 700 "$MINIMAX_DATA_DIR" && umask 077 && printf %s "$OPERO_PREP_MCP" > "$MINIMAX_DATA_DIR/mcp.json" && printf "minimaxModelSource: minimax_api_key\\nminimax_api:\\n  apiKey: %s\\ndataContribution:\\n  enabled: false\\nautoUpdate: false\\n" "$OPERO_PREP_KEY_JSON" > "$MINIMAX_DATA_DIR/config.yaml" && unset OPERO_PREP_MCP OPERO_PREP_KEY OPERO_PREP_KEY_JSON && exec "$0" "$@"'
+export function prepCmd(kind: 'kimi' | 'minimax', bin: string, args: string[]): [string, string[]] {
+  return ['bash', ['-c', kind === 'kimi' ? KIMI_PREP : MINIMAX_PREP, bin, ...args]]
+}
+
 /** 跑完把那台上 Codex 续期过的 auth.json 读回来：和保险箱里的不一样就存回去、版本号 +1（别的服务器下次起进程时会拿到新的） */
 export async function syncCodexAuth(host: string, id?: string) {
   if (!id || codexMode(id) !== 'chatgpt') return
@@ -364,6 +383,24 @@ export function aiEnv(kind: ExecKind, host: string = hosts.LOCAL, emp?: Employee
     if (k) { secrets.push(k); env.OPENAI_API_KEY = k }
     env.OPENAI_BASE_URL = baseOf('qwen', cred) || QWEN_BASE
     env.OPENAI_MODEL = qwenModel(emp, cred)
+  } else if (kind === 'kimi') {
+    // Kimi Code：只认 KIMI_MODEL_* 这一组环境变量（不用 login）；配置、会话放在每个员工自己的 KIMI_CODE_HOME（kimiCmd 写）
+    cred = defaultOf('kimi')
+    const k = cred ? getSecret(cred)?.trim() : undefined
+    if (k) { secrets.push(k); env.KIMI_MODEL_API_KEY = k }
+    const model = emp?.model && emp.model !== '执行器默认' ? emp.model : String(get<Credential>('credentials', cred ?? '')?.meta?.model ?? '') || KIMI_MODEL
+    Object.assign(env, { KIMI_MODEL_BASE_URL: baseOf('kimi', cred) || KIMI_BASE, KIMI_MODEL_NAME: model, KIMI_MODEL_PROVIDER_TYPE: 'kimi', KIMI_CODE_NO_AUTO_UPDATE: '1', KIMI_CLI_NO_AUTO_UPDATE: '1', KIMI_DISABLE_TELEMETRY: '1' })
+  } else if (kind === 'qoder') {
+    // Qoder CLI（国内版 qodercn）：个人访问令牌（PAT），走 Qoder 账号的额度
+    cred = defaultOf('qoder')
+    const k = cred ? getSecret(cred)?.trim() : undefined
+    if (k) { secrets.push(k); env.QODERCN_PERSONAL_ACCESS_TOKEN = k }
+  } else if (kind === 'minimax') {
+    // MiniMax Code：Key 只认它数据目录里的 config.yaml（minimaxCmd 写进员工自己的 MINIMAX_DATA_DIR），这里只交给包装脚本
+    cred = defaultOf('minimax')
+    const k = cred ? getSecret(cred)?.trim() : undefined
+    if (k) { secrets.push(k); env.OPERO_PREP_KEY = k }
+    Object.assign(env, { MCODE_DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' })
   } else if (kind === 'codebuddy') {
     // CodeBuddy Code：CodeBuddy 的 API Key；默认国内站（internal），账号上标了国际站就不设
     cred = defaultOf('codebuddy')
@@ -640,7 +677,7 @@ function budgetWarn(emp: Employee, sid: string) {
     warned[key] = month
     kvSet('budgetWarned', warned)
     system(sid, `⚠ ${label}这个月花了 $${used.toFixed(2)}，预算 $${cap} 用了 ${Math.round((100 * used) / cap)}%`)
-    push({ kind: 'info', title: '预算快用完了', body: `${label}：$${used.toFixed(2)} / $${cap}`, route: `chat/${sid}` })
+    notifySafe({ type: 'budget.near', key: `budget:${key}:${month}`, title: '预算快用完了', body: `${label}：$${used.toFixed(2)} / $${cap}`, route: `chat/${sid}` })
   }
   check(`e:${emp.id}`, monthCostOf({ emp: emp.id }), emp.budget, `「${emp.name}」`)
 }
@@ -745,7 +782,14 @@ function start(emp: Employee, text: string, files: Attachment[]) {
       const dirs = [uploads, ...memDirs.filter((d) => d !== cwd), ...readDirsOf(emp, host).map((r) => r.dir), ...writeDirsOf(host).map((r) => r.dir)].flatMap((d) => ['--add-dir', d])
       const help = await execHelp(host, exec)
       let args: string[]
-      if (exec === 'qwen') {
+      if (exec === 'qoder') {
+        // Qoder CLI：参数基本照 Claude Code，但不认 --verbose；权限模式的名字带下划线；工具白名单是 --allowed-tools
+        const mcp = { mcpServers: { opero: { command: hosts.nodeBin(host), args: ['--disable-warning=ExperimentalWarning', mcpScript], env: mcpEnv } } }
+        const pm = emp.approval === 'plan' ? 'plan' : emp.approval === 'ask' ? 'default' : emp.approval === 'edits' ? 'accept_edits' : 'bypass_permissions'
+        args = ['-p', '--output-format', 'stream-json', '--input-format', 'stream-json', '--permission-mode', pm, '--max-turns', String(cfg.maxTurns),
+          '--mcp-config', JSON.stringify(mcp), '--strict-mcp-config', '--allowed-tools', 'mcp__opero', '--append-system-prompt', sys, ...dirs]
+        if (emp.model && emp.model !== '执行器默认') args.push('-m', emp.model)
+      } else if (exec === 'qwen') {
         const mcp = { mcpServers: { opero: { command: hosts.nodeBin(host), args: ['--disable-warning=ExperimentalWarning', mcpScript], env: mcpEnv, trust: true, timeout: 1_900_000 } } }
         const am = emp.approval === 'plan' ? 'plan' : emp.approval === 'ask' ? 'default' : emp.approval === 'edits' ? 'auto-edit' : 'yolo'
         args = ['--input-format', 'stream-json', '-o', 'stream-json', '--auth-type', 'openai', '--approval-mode', am, '--max-session-turns', String(cfg.maxTurns),
@@ -762,6 +806,29 @@ function start(emp: Employee, text: string, files: Attachment[]) {
       if (help.includes('--replay-user-messages')) { args.push('--replay-user-messages'); replay = true }
       if (emp.resumeId) args.push('--resume', emp.resumeId)
       proc = hosts.spawnAiOn(host, hosts.execBin(exec, host), args, env, cwd, mkdirs, policyOf(get<Server>('servers', host)).memPct, policyOf(get<Server>('servers', host)).cpuPct)
+    } else if (kind === 'kimi' || kind === 'minimax') {
+      // Kimi Code / MiniMax Code：一句一个进程，话写在参数里；规矩、MCP 配置由包装脚本写进员工自己的配置目录（prepCmd）。
+      // 无界面时它们都是全自动（问不了人）：靠 Opero 的命令拦截守规矩；「只看不改」的给 MiniMax 关掉权限
+      const mcp = { mcpServers: { opero: { command: hosts.nodeBin(host), args: ['--disable-warning=ExperimentalWarning', mcpScript], env: mcpEnv } } }
+      const sys = rules(emp, cwd, ws, host, mem.dir)
+      const prompt = withFiles(text, files)
+      Object.assign(env, { OPERO_EMP_ID: emp.id, OPERO_PREP_MCP: JSON.stringify(mcp) })
+      let args: string[]
+      if (kind === 'kimi') {
+        env.OPERO_PREP_SYS = sys
+        const dirs = [uploads, ...memDirs.filter((d) => d !== cwd), ...readDirsOf(emp, host).map((r) => r.dir), ...writeDirsOf(host).map((r) => r.dir)].flatMap((d) => ['--add-dir', d])
+        args = ['-p', prompt, '--output-format', 'stream-json', ...dirs]
+        if (emp.resumeId) args.push('-S', emp.resumeId)
+      } else {
+        if (env.OPERO_PREP_KEY) env.OPERO_PREP_KEY_JSON = JSON.stringify(env.OPERO_PREP_KEY)
+        const perm = emp.approval === 'plan' ? 'off' : emp.approval === 'auto' ? 'full' : 'smart'
+        args = ['exec', '--output-format', 'stream-json', '--cwd', cwd, '--permission', perm, '--max-steps', String(cfg.maxTurns), '--append-system-prompt', sys]
+        if (emp.model && emp.model !== '执行器默认') args.push('--model', emp.model)
+        if (emp.resumeId) args.push('--session', emp.resumeId)
+        args.push(prompt)
+      }
+      const [pbin, pargs] = prepCmd(kind, hosts.execBin(exec, host), args)
+      proc = hosts.spawnAiOn(host, pbin, pargs, env, cwd, mkdirs, policyOf(get<Server>('servers', host)).memPct, policyOf(get<Server>('servers', host)).cpuPct)
     } else if (kind === 'claude') {
       const pm = emp.approval === 'plan' ? 'plan' : emp.approval === 'ask' ? 'default' : 'acceptEdits'
       const mcp = { mcpServers: { opero: { command: hosts.nodeBin(host), args: ['--disable-warning=ExperimentalWarning', mcpScript], env: mcpEnv } } }
@@ -833,9 +900,12 @@ function start(emp: Employee, text: string, files: Attachment[]) {
     if (kind === 'claude') {
       writeUser(l, text, files)
       for (const x of early) writeUser(l, x.text, x.files)
-    } else {
+    } else if (kind === 'codex') {
       const first = emp.resumeId ? withFiles(text, files) : `${rules(emp, cwd, ws, host, mem.dir)}\n\n---\n\n${withFiles(text, files)}`
       proc.stdin!.end(first)
+      for (const x of early) hooks.busy?.(emp.id, x.text, x.files)
+    } else {
+      proc.stdin!.end() // Kimi / MiniMax：话已经在参数里
       for (const x of early) hooks.busy?.(emp.id, x.text, x.files)
     }
     const rl = readline.createInterface({ input: proc.stdout! })
@@ -843,7 +913,7 @@ function start(emp: Employee, text: string, files: Attachment[]) {
       if (!line.startsWith('{')) return
       let ev: any
       try { ev = JSON.parse(line) } catch { return }
-      try { (kind === 'claude' ? onClaude : onCodex)(l, emp, ev) } catch (e) { console.error('解析执行器输出出错', e) }
+      try { (kind === 'claude' ? onClaude : kind === 'kimi' ? onKimi : kind === 'minimax' ? onMiniMax : onCodex)(l, emp, ev) } catch (e) { console.error('解析执行器输出出错', e) }
     })
     proc.on('close', (code) => finish(l, code))
   }
@@ -972,6 +1042,59 @@ function onCodex(l: Live, emp: Employee, ev: any) {
   }
 }
 
+/** Kimi Code 的 stream-json：OpenAI 消息式（role assistant / tool / meta），没有用量 */
+export function onKimi(l: Live, emp: Employee, ev: any) {
+  if (ev.role === 'assistant') {
+    const text = typeof ev.content === 'string' ? ev.content : Array.isArray(ev.content) ? ev.content.map((c: any) => c?.text ?? '').join('') : ''
+    if (text.trim()) say(l, text)
+    for (const tc of ev.tool_calls ?? []) {
+      let input: any = {}
+      try { input = JSON.parse(tc?.function?.arguments ?? '{}') } catch { /* 参数不是 JSON */ }
+      setStatus(l, toolLine(String(tc?.function?.name ?? '工具'), input))
+    }
+    return
+  }
+  if (ev.role === 'meta' && ev.type === 'session.resume_hint') {
+    if (ev.session_id && ev.session_id !== emp.resumeId) saveEmp(emp.id, { resumeId: String(ev.session_id) })
+    l.ok = true
+    return
+  }
+  if (ev.role === 'meta' && ev.type === 'turn.step.retrying') { setStatus(l, `${emp.name} 在重试（第 ${ev.failed_attempt ?? '?'} 次没成功）…`); return }
+  if (ev.type === 'error') system(l.sid, `这一轮出错了：${scrub(String(ev.message ?? ev.code ?? ''), l.secrets).slice(0, 500)}`)
+}
+
+/** MiniMax Code 的 exec 事件：类 Codex（item.started / completed，turn.completed 带用量）；每条都带 sessionId */
+export function onMiniMax(l: Live, emp: Employee, ev: any) {
+  if ((ev.type === 'session.started' || ev.type === 'session.resumed') && ev.sessionId && ev.sessionId !== emp.resumeId) saveEmp(emp.id, { resumeId: String(ev.sessionId) })
+  switch (ev.type) {
+    case 'item.started':
+    case 'item.completed': {
+      const it = ev.item ?? {}
+      const done = ev.type === 'item.completed'
+      if (it.type === 'agent_message' && done) {
+        const t = it.text ?? it.content ?? it.message
+        say(l, typeof t === 'string' ? t : Array.isArray(t) ? t.map((c: any) => c?.text ?? '').join('') : '')
+      } else if (it.type === 'tool_call' && !done) {
+        const tc = it.toolCall ?? it.tool_call ?? {}
+        let input = tc.input ?? tc.arguments ?? {}
+        if (typeof input === 'string') { try { input = JSON.parse(input) } catch { input = { command: input } } }
+        setStatus(l, toolLine(String(tc.name ?? tc.toolName ?? '工具'), input))
+      }
+      return
+    }
+    case 'turn.completed': {
+      const u = ev.usage ?? {}
+      l.tokens += Number(u.totalTokens ?? (Number(u.inputTokens ?? 0) + Number(u.outputTokens ?? 0))) || 0
+      if (u.inputTokens) l.ctx = Number(u.inputTokens)
+      l.ok = true
+      return
+    }
+    case 'turn.failed':
+      system(l.sid, `这一轮失败了：${scrub(String(ev.error?.message ?? ev.status ?? ''), l.secrets).slice(0, 500)}`)
+      return
+  }
+}
+
 function saveEmp(id: string, patch: Partial<Employee>) {
   const e = get<Employee>('employees', id)
   if (!e) return
@@ -1021,7 +1144,7 @@ function finish(l: Live, code: number | null) {
 /** 订阅登录（计入订阅额度）还是 API Key（按量计费）：执行器报的花费对订阅只是估算 */
 function billing(kind: ExecKind, cred?: string): 'sub' | 'api' {
   const c = aiConf()
-  if (kind === 'qwen' || kind === 'codebuddy') return 'api'
+  if (kind !== 'claude' && kind !== 'codex') return 'api'
   if (kind === 'codex') return !codexAccounts().length || codexMode(cred ?? defaultOf('codex')) === 'chatgpt' ? 'sub' : 'api'
   const id = cred ?? c.claudeCred
   if (baseOf('claude', id)) return 'api'
@@ -1071,7 +1194,7 @@ function after(l: Live, code: number | null, emp: Employee | undefined) {
       : /auth|login|api key|401|credential|unauthorized|OAuth/i.test(err) ? '\n\n像是执行器没登录：到「应用 → AI 执行器」加一个账号（订阅登录或 API Key）。'
       : /not found|No such file|command not found/i.test(err) ? '\n\n像是服务器上没装这个执行器：到「应用 → AI 执行器」一键安装。' : ''
     system(l.sid, `执行器退出了（${code}）${err ? '：\n' + err : ''}${hint}`)
-    push({ kind: 'info', error: true, title: emp?.name ?? '员工', body: '执行器出错了', route: `chat/${l.sid}` })
+    notifySafe({ type: 'emp.error', key: `exec:${l.emp}`, title: `${emp?.name ?? '员工'}：执行器出错了`, body: err.split('\n').pop()?.slice(0, 160), route: `chat/${l.sid}`, project: emp?.workspace || undefined })
   }
   hooks.idle?.(l.emp, l.stopped)
   hooks.freed?.(l.host)

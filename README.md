@@ -1,7 +1,7 @@
 ![Opero](docs/images/logo.png)
 
 **Your self-hosted AI dev team, in a chat app.**
-Claude Code, Codex, Qwen Code and CodeBuddy employees that catch bugs, fix code, ship releases and run ops — all from your phone.
+Claude Code, Codex, Qwen Code, CodeBuddy, Kimi, Qoder and MiniMax employees that catch bugs, fix code, ship releases and run ops — all from your phone.
 
 **English** · [简体中文](README.zh-CN.md) · **[Live demo](https://opero.yimaworks.com/demo)** · [Website](https://opero.yimaworks.com)
 
@@ -66,7 +66,7 @@ Real screens from our own instance (project names, servers, costs and repository
 ## Get started in 5 steps
 
 1. **Install** on a Linux server: let Claude Code / Codex follow [INSTALL.md](INSTALL.md), or run the one-line installer (see [Install](#install)). Open `http://<server>:7300` and create the owner account.
-2. **Connect an AI executor** (Apps → AI executors): one click installs Claude Code, Codex, Qwen Code or CodeBuddy Code; then sign in with a subscription (Claude Pro / Max, ChatGPT Plus / Pro…) or paste an API key. Step-by-step for each: [docs/AI执行器接入.md](docs/AI执行器接入.md).
+2. **Connect an AI executor** (Apps → AI executors): one click installs Claude Code, Codex, Qwen Code, CodeBuddy Code, Kimi Code, Qoder CLI or MiniMax Code; then sign in with a subscription (Claude Pro / Max, ChatGPT Plus / Pro…) or paste an API key. Step-by-step for each: [docs/AI执行器接入.md](docs/AI执行器接入.md).
 3. **Connect servers** (Apps → Servers & Agent): generate a one-line Agent install command and run it as root on each server. The Agent only connects outward — no open ports.
 4. **Add a project**: paste a repository URL and a token. Opero clones it and creates a project employee that already knows the code, the docs and the handoff notes.
 5. **Say one sentence** in the chat: *"set up build and release for this project"*, *"fix the bug in this screenshot"*, *"add a test environment on web-02"*. The employee does it with its tools and reports back; you only tap where a decision is yours.
@@ -122,7 +122,7 @@ What you say → what happens:
 - Edit everything where it's shown: click a name, a role, an avatar.
 
 **AI executors**
-- Claude Code, Codex, Qwen Code, CodeBuddy Code — one-click install on Opero's machine or any Agent server.
+- Claude Code, Codex, Qwen Code, CodeBuddy Code, Kimi Code, Qoder CLI, MiniMax Code — one-click install on Opero's machine or any Agent server.
 - Several accounts per executor: Claude subscription login or setup-token, Codex sign-in with ChatGPT (device code) or `auth.json`, API keys with custom endpoints; default account, per-employee account, automatic failover when an account hits its usage limit.
 - Network egress through another server when the AI provider is unreachable from yours.
 
@@ -156,6 +156,9 @@ What you say → what happens:
 | Codex | OpenAI | ChatGPT account (device code), `auth.json`, or API key | ChatGPT plan or pay-as-you-go | yes |
 | Qwen Code | Alibaba (Tongyi) | Bailian API key | pay-as-you-go | no |
 | CodeBuddy Code | Tencent | CodeBuddy API key (Standard plan or above) | plan credits | no |
+| Kimi Code | Moonshot AI | Kimi membership key or open-platform key | membership quota or pay-as-you-go | no |
+| Qoder CLI | Alibaba (Qoder China) | personal access token | Qoder plan credits | no |
+| MiniMax Code | MiniMax | MiniMax API key | pay-as-you-go | no |
 
 Where to get each key, which plans work and what to switch on first: [docs/AI执行器接入.md](docs/AI执行器接入.md).
 

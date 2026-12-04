@@ -974,17 +974,25 @@ button.file-card:hover { border-color: var(--primary); }
 /* 接 AI 执行器：一步一步（ExecutorSetup） */
 .exec-setup { gap: 14px; }
 /* 选执行器：2×2 小卡片 */
-.exec-pick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-self: stretch; }
-.exec-pick button { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); text-align: left; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; min-width: 0; }
-.exec-pick button:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--line)); }
-.exec-pick button.on { border-color: var(--primary); background: var(--primary-soft); box-shadow: 0 0 0 1px var(--primary) inset; }
-.exec-pick b { font-size: 14px; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 18px; }
-.exec-pick span { font-size: 12px; color: var(--sub); }
-.exec-pick small { font-size: 11.5px; color: var(--faint); margin-top: 2px; }
-.exec-pick button.on span, .exec-pick button.on small { color: var(--primary-text); }
-.exec-pick-ok { position: absolute; top: 9px; right: 9px; width: 16px; height: 16px; border-radius: 50%; background: var(--ok, #10B981); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
-.exec-pick.compact { gap: 6px; }
-.exec-pick.compact button { padding: 7px 10px; border-radius: 10px; }
+.exec-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; align-self: stretch; }
+.exec-card { position: relative; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); text-align: left; cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; min-width: 0; outline: none; }
+.exec-card:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--line)); }
+.exec-card:focus-visible { box-shadow: 0 0 0 2px var(--primary); }
+.exec-card.on { border-color: var(--primary); background: var(--primary-soft); box-shadow: 0 0 0 1px var(--primary) inset; }
+.exec-card-logo { position: relative; flex: none; display: inline-flex; }
+.exec-logo { display: inline-grid; place-items: center; flex: none; border-radius: 9px; background: #fff; border: 1px solid color-mix(in srgb, var(--line) 70%, transparent); overflow: hidden; }
+.exec-logo img { display: block; object-fit: contain; }
+.exec-card-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.exec-card-main b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.exec-card-main span { font-size: 11.5px; color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.exec-card-main small { font-size: 11px; color: var(--faint); }
+.exec-card-main small.ok { color: var(--ok); }
+.exec-card.on .exec-card-main span { color: var(--primary-text); }
+.exec-site { position: absolute; top: 6px; right: 7px; display: inline-flex; align-items: center; gap: 2px; padding: 1px 6px; border-radius: 6px; font-size: 11px; color: var(--sub); text-decoration: none; opacity: .75; }
+.exec-site:hover { opacity: 1; color: var(--primary-text, var(--primary)); background: var(--hover); }
+.exec-pick-ok { position: absolute; right: -4px; bottom: -4px; width: 15px; height: 15px; border-radius: 50%; background: var(--ok, #10B981); color: #fff; display: inline-flex; align-items: center; justify-content: center; border: 2px solid var(--panel); }
+.exec-pick.compact { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px; }
+.exec-pick.compact .exec-card { padding: 7px 9px; }
 .exec-pick.compact b { font-size: 13px; }
 .exec-pick.compact span { font-size: 11.5px; }
 .ws-row .exec-pick { min-width: 0; }
@@ -2046,3 +2054,69 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .wsadd-co-chips .chip span { display: inline-block; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .wsadd-crumb-sub { color: var(--sub); font-weight: 500; }
 @media (max-width: 560px) { .wsadd-co-head .sub { display: none; } }
+
+/* 应用 → 通知 */
+.ntf .lrow.col { gap: 8px; }
+.ntf-alarm { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; background: var(--danger-soft); color: var(--danger); }
+.ntf-alarm-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.ntf-alarm-row { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--text); }
+.ntf-alarm-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ntf-alarm-row small { color: var(--sub); flex: none; }
+.ntf-ch-top, .ntf-line { display: flex; align-items: center; gap: 12px; }
+.ntf-ch-acts { display: flex; align-items: center; gap: 8px; flex: none; }
+.linkish { padding: 0; border: 0; background: none; font: inherit; color: var(--primary-text, var(--primary)); cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+.ntf-proj { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--soft); }
+.ntf-proj-foot { display: flex; justify-content: flex-end; }
+.ntf-del { color: var(--danger); }
+.ntf-lv-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ntf-lv-head b { flex: none; font-size: 14.5px; }
+.ntf-lv-desc { flex: 1; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ntf-dot { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--faint); }
+.ntf-dot.lv-critical { background: var(--danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent); }
+.ntf-dot.lv-high { background: var(--warn); }
+.ntf-dot.lv-normal { background: var(--primary); }
+.ntf-dot.lv-low { background: var(--faint); }
+.ntf-warn { font-size: 12px; color: var(--warn); }
+.ntf-type select, .ntf .lrow > select { flex: none; }
+.ntf-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ntf-inline input[type="time"] { height: 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 0 8px; font-size: 12.5px; color: var(--text); }
+.ntf-filter { display: flex; flex-direction: column; gap: 10px; }
+.ntf-search { width: 100%; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 13.5px; }
+.ntf-ev { text-align: left; border: 0; background: none; font: inherit; color: inherit; }
+.ntf-ev-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ntf-ev-top b { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ntf-ev-more { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 10px; background: var(--soft); }
+.ntf-ev-body { font-size: 12.5px; color: var(--sub); white-space: pre-wrap; word-break: break-word; }
+.ntf-res { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.ntf-res small { color: var(--danger); word-break: break-all; }
+
+/* 项目 → 日志 */
+.pl-head { display: inline-flex; align-items: center; gap: 8px; }
+.pl-log .pl-ico { flex: none; color: var(--sub); }
+.pl-err { color: var(--danger); }
+.pl-add { padding-top: 8px; padding-bottom: 8px; }
+.btn.icon { width: 30px; padding: 0; justify-content: center; flex: none; }
+.pl-rules, .pl-issues { gap: 8px; }
+.pl-rules-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pl-rules-head b { font-size: 13.5px; }
+.pl-rule { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--soft); }
+.pl-rule .row-main span { font-size: 13.5px; }
+.pl-rule .row-main small, .pl-issue .row-main small { font-size: 12px; color: var(--sub); }
+.pl-ign { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.pl-chip { padding-right: 4px; }
+.pl-chip button { display: inline-flex; padding: 1px; border: 0; background: none; color: inherit; cursor: pointer; opacity: .7; }
+.pl-ign-input { flex: 1; min-width: 180px; height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 12.5px; }
+.pl-issue { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); text-align: left; cursor: pointer; }
+.pl-issue:hover { background: var(--hover); }
+.pl-issue .row-main > span { font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-form { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--soft); }
+.pl-form input { height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 13px; }
+.pl-form-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pl-grow { flex: 1; min-width: 0; }
+.pl-tip { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 10px; border: 1px dashed color-mix(in srgb, var(--primary) 45%, transparent); background: var(--primary-soft); }
+.pl-tip-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 600; color: var(--primary-text, var(--primary)); }
+.pl-tip-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; background: var(--panel); }
+.pl-tip-row .row-main > span { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-tip-row small { font-size: 12px; color: var(--sub); }
+.pl-mode { margin-left: 8px; padding: 0 6px; border-radius: 5px; font-size: 11px; font-weight: 600; vertical-align: 1px; color: var(--ok); background: var(--ok-soft); }
+.pl-mode.slow { color: var(--sub); background: var(--soft); }

@@ -5,7 +5,8 @@
 //     spawn  起一个进程：as = ai 时以 opero-ai 用户跑（Claude Code / Codex / 装执行器 / 登录），as = root 时以 root 跑（服务器上的命令、git）
 //     stdin  往进程里写 / 关掉输入；kill 停掉；write 放一个文件（聊天里发给员工的图片 / 文件）
 //   输出攒一下（150ms）一起交回去；每 30 秒报一次心跳（CPU / 内存 / 磁盘 / 系统 / 装了哪些执行器）。
-// 只用 Node 自带的东西，不 import 后台的模块（sysinfo.ts 除外：它也只用 Node 自带的）。
+//     logs   实时读日志（项目 → 日志配的、在这台上的）：logtail.ts，2 秒一次，扫到问题 POST /api/agent/logs
+// 只用 Node 自带的东西，不 import 后台的模块（sysinfo.ts、limits.ts、logtail.ts、logparse.ts 除外：它们也只用 Node 自带的）。
 import { spawn, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import dns from 'node:dns/promises'
@@ -17,6 +18,7 @@ import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { sysInfo } from './sysinfo.ts'
 import { watchResources } from './limits.ts'
+import { Tailer, type TailLog } from './logtail.ts'
 
 const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8')).version } catch { return '0.0.0' } })()
 const DIR = process.env.OPERO_AGENT_DIR || '/var/lib/opero-agent'
@@ -336,6 +338,13 @@ function kill(p: ChildProcess) {
 function handle(t: any) {
   switch (t.t) {
     case 'spawn': return doSpawn(t)
+    case 'logs': {
+      // Opero 配的要实时读的日志（整套换掉）；读到哪存在这台上，重启接着读
+      const list = (Array.isArray(t.logs) ? t.logs : []).filter((l: any) => l && typeof l.id === 'string' && ['file', 'dir', 'service', 'docker'].includes(l.kind) && typeof l.path === 'string') as TailLog[]
+      tailer ??= new Tailer(path.join(DIR, 'logtail.json'), (o) => api('POST', '/api/agent/logs', o).catch((e) => log('日志报不上去：', e.message)))
+      tailer.configure(list)
+      return
+    }
     case 'push': blobPush(t); return
     case 'pull': blobPull(t); return
     case 'stdin': {
@@ -378,6 +387,8 @@ function handle(t: any) {
   }
 }
 
+let tailer: Tailer | null = null
+
 // ---------- 心跳 ----------
 let lastCpu: number[] | null = null
 function cpuPct() {
@@ -411,10 +422,10 @@ function version(bin: string): Promise<string | null> {
     p.on('error', () => { clearTimeout(t); resolve(null) })
   })
 }
-let execs: { claude: string | null; codex: string | null; qwen: string | null; codebuddy: string | null } | null = null
+let execs: Record<string, string | null> | null = null
 let execsAt = 0
 async function beat() {
-  if (!execs || Date.now() - execsAt > 5 * 60_000) { execs = { claude: await version('claude'), codex: await version('codex'), qwen: await version('qwen'), codebuddy: await version('codebuddy') }; execsAt = Date.now() }
+  if (!execs || Date.now() - execsAt > 5 * 60_000) { execs = { claude: await version('claude'), codex: await version('codex'), qwen: await version('qwen'), codebuddy: await version('codebuddy'), kimi: await version('kimi'), qoder: await version('qodercn'), minimax: await version('mcode') }; execsAt = Date.now() }
   await api('POST', '/api/agent/health', { cpu: cpuPct(), mem: memPct(), disk: diskPct(), os: osName(), version: VERSION, hostname: os.hostname(), sys: sysInfo(), executors: execs, proxy: proxyUp ? { port: PROXY_PORT, token: PROXY_TOKEN } : null })
 }
 
@@ -424,6 +435,9 @@ async function main() {
   await ensureRegistered()
   startProxy()
   cpuPct()
+  // 上次配的日志接着读（读到哪也存着）
+  tailer = new Tailer(path.join(DIR, 'logtail.json'), (o) => api('POST', '/api/agent/logs', o).catch((e) => log('日志报不上去：', e.message)))
+  tailer.resume()
   setInterval(() => { beat().catch((e) => log('心跳失败：', e.message)) }, 30_000).unref()
   setTimeout(() => { execsAt = 0; beat().catch(() => {}) }, 2000)
   let fails = 0

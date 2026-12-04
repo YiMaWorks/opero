@@ -22,6 +22,7 @@ import { LiveHistoryPage, LiveIssuePage, LiveIssuesPage, LiveMemoryPage } from '
 import { DomainPage, DomainsPage } from './live3'
 import { LiveReleasePage, ProjectsPage } from './release'
 import { LiveChannelsPage, LiveInboxPage } from './live4'
+import { NotifyLogPage, NotifyPage } from './notify'
 
 /** 真的一套里还没做的页面 */
 const SOON: Partial<Record<Route['page'], string>> = {
@@ -60,6 +61,8 @@ function livePage(route: Route, p: { params: Record<string, any>; nav: Nav }) {
     case 'release': return <LiveReleasePage {...p} />
     case 'domains': return <DomainsPage {...p} />
     case 'channels': return <LiveChannelsPage {...p} />
+    case 'notify': return <NotifyPage {...p} />
+    case 'notifyLog': return <NotifyLogPage {...p} />
     case 'inbox': return <LiveInboxPage {...p} />
     case 'domain': return <DomainPage {...p} />
   }

@@ -1,12 +1,13 @@
-// 提醒发到外部渠道（不装 App 也能收到）：邮件（SMTP）、Telegram 机器人、Slack / 企业微信 / 钉钉 / 飞书 群机器人、通用 Webhook（带签名）。
-// 每个渠道选发哪些：要你决定的 / 出错的 / 全部。同样的提醒 10 分钟内不重复；发失败（网络、5xx、限流）隔 1、2、4 分钟重试，最多 3 次。
+// 外部提醒渠道（不装 App 也能收到）：邮件（SMTP）、Telegram 机器人、Slack / 企业微信 / 钉钉 / 飞书 群机器人、通用 Webhook（带签名）。
+// 这里只管「怎么发到一个渠道」；发什么、发给哪些渠道、去重、免打扰都在通知中心（notifyhub.ts）。
+// 发失败（网络、5xx、限流）隔 1、2、4 分钟重试，最多 3 次。
 // 渠道的密钥（机器人令牌、Webhook 地址、SMTP 密码）都在保险箱里（notifier.cred 指向凭证）。
 import crypto from 'node:crypto'
 import nodemailer from 'nodemailer'
 import type SMTPTransport from 'nodemailer/lib/smtp-transport/index.js'
 import { cfg } from './config.ts'
 import { all, get, put } from './db.ts'
-import { emit, pushHooks, type PushItem } from './bus.ts'
+import { emit } from './bus.ts'
 import { audit } from './chat.ts'
 import { getSecret } from './vault.ts'
 import type { Credential } from './types.ts'
@@ -17,8 +18,10 @@ export interface Notifier {
   id: string
   kind: NotifierKind
   name: string
-  /** 发哪些：decide = 要你决定的；error = 出错的（发布失败、执行器出错）；all = 全部提醒 */
-  events: ('decide' | 'error' | 'all')[]
+  /** 旧版的「发哪些」（decide / error / all）：升级时换成通知中心的「等级 → 渠道」，之后不用 */
+  events?: ('decide' | 'error' | 'all')[]
+  /** 只接这些项目的提醒（项目 id）；空 = 全部 */
+  projects?: string[]
   enabled: boolean
   /** 密钥在哪个凭证：Telegram = 机器人令牌；Slack / 企业微信 / 钉钉 / 飞书 / Webhook = 机器人地址（钉钉 / 飞书加签的密钥填凭证的用户名）；邮件 = SMTP 密码 */
   cred: string
@@ -32,29 +35,13 @@ export interface Notifier {
   lastError?: string
 }
 
-interface Msg { title: string; body: string; level: 'decide' | 'error' | 'info'; link: string }
+export interface Msg { title: string; body: string; level: string; link: string }
 
-const recent = new Map<string, number>()
-
-pushHooks.push((item) => {
-  const level: Msg['level'] = item.kind === 'decide' && !item.error ? 'decide' : item.error || item.kind === 'alarm' ? 'error' : 'info'
-  const key = `${item.title}\n${item.body ?? ''}`
-  const now = Date.now()
-  if ((recent.get(key) ?? 0) > now - 10 * 60_000) return
-  recent.set(key, now)
-  for (const [k, t] of recent) if (t < now - 10 * 60_000) recent.delete(k)
-  const msg: Msg = { title: item.title, body: item.body ?? '', level, link: cfg.publicUrl || '' }
-  for (const n of all<Notifier>('notifiers')) {
-    if (!n.enabled) continue
-    if (!n.events.includes('all') && !n.events.includes(level as 'decide' | 'error')) continue
-    deliver(n, msg, 1)
-  }
-})
-
-function deliver(n: Notifier, m: Msg, attempt: number) {
-  send(n, m).then(() => mark(n.id, undefined)).catch((e: Error & { retry?: boolean }) => {
-    if (e.retry && attempt < 3) setTimeout(() => deliver(n, m, attempt + 1), 2 ** (attempt - 1) * 60_000).unref()
-    else mark(n.id, e.message)
+/** 发到一个渠道，失败按需重试；done 在最后一次有结果时调（成功 / 不再重试的失败） */
+export function deliver(n: Notifier, m: Msg, done?: (error?: string) => void, attempt = 1) {
+  send(n, m).then(() => { mark(n.id, undefined); done?.() }).catch((e: Error & { retry?: boolean }) => {
+    if (e.retry && attempt < 3) setTimeout(() => deliver(n, m, done, attempt + 1), 2 ** (attempt - 1) * 60_000).unref()
+    else { mark(n.id, e.message); done?.(e.message) }
   })
 }
 
@@ -68,7 +55,7 @@ function mark(id: string, error?: string) {
 
 export const pub = (n: Notifier) => ({ ...n, credName: get<Credential>('credentials', n.cred)?.name })
 
-const LEVEL = { decide: '要你决定', error: '出错了', info: '提醒' }
+const LEVEL: Record<string, string> = { critical: '严重', high: '重要', normal: '提醒', low: '提示', decide: '要你决定', error: '出错了', info: '提醒' }
 
 async function post(url: string, body: unknown, headers: Record<string, string> = {}): Promise<any> {
   let r: Response
@@ -86,7 +73,7 @@ export async function send(n: Notifier, m: Msg): Promise<void> {
   const c = get<Credential>('credentials', n.cred)
   const secret = getSecret(n.cred)
   if (!c || !secret) throw new Error('这个渠道用的凭证不在了')
-  const head = `【Opero · ${LEVEL[m.level]}】${m.title}`
+  const head = `【Opero · ${LEVEL[m.level] ?? '提醒'}】${m.title}`
   const text = `${head}${m.body ? `\n${m.body}` : ''}${m.link ? `\n${m.link}` : ''}`
   switch (n.kind) {
     case 'telegram':
@@ -144,7 +131,7 @@ export async function test(id: string): Promise<void> {
   const n = get<Notifier>('notifiers', id)
   if (!n) throw new Error('没有这个渠道')
   try {
-    await send(n, { title: '测试提醒', body: '这是一条测试：收到说明这个渠道能用。', level: 'info', link: cfg.publicUrl || '' })
+    await send(n, { title: '测试提醒', body: '这是一条测试：收到说明这个渠道能用。', level: 'normal', link: cfg.publicUrl || '' })
     mark(id)
     audit({ via: '—', action: 'notify.test', target: n.name, level: '读', result: '成功', how: '本人' })
   } catch (e) { mark(id, (e as Error).message); throw e }

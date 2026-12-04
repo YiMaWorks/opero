@@ -47,6 +47,12 @@ export interface ShellPrefs {
   pushEnabled: boolean
   /** 严重告警一直响到点开 */
   insistent: boolean
+  /** 手机自己的免打扰（安卓 0.7.0 起；老外壳没有这几项）：时段里静音，dndCritical / dndDecide = 严重 / 等你决定照响 */
+  dndOn?: boolean
+  dndFrom?: string
+  dndTo?: string
+  dndCritical?: boolean
+  dndDecide?: boolean
 }
 
 declare global {

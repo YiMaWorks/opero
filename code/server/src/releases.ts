@@ -11,7 +11,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { cfg } from './config.ts'
 import { all, get, kvGet, kvSet, put, uid } from './db.ts'
-import { emit, push } from './bus.ts'
+import { emit } from './bus.ts'
+import { notifySafe } from './notifyhub.ts'
 import { audit, empSays, patchMsg, system } from './chat.ts'
 import { execOnEnv } from './ssh.ts'
 import { git, q } from './git.ts'
@@ -418,7 +419,7 @@ function finish(r: Release, w: Workspace, d: Deploy, ok: boolean, error?: string
     // 员工发的、它还在这一轮里（多半在等结果）：告诉它发完了，别再干等 / 重发
     if (r.emp && runner.isWorking(r.emp)) void runner.send(r.emp, `【系统自动】发布 ${w.name} → ${d.name}（${r.version}）成功了。需要的话核对一下线上，简短告诉主人结果，不用再等。`)
   } else {
-    push({ kind: 'decide', error: true, title: `发布失败：${w.name} → ${d.name}`, body: (error ?? '').slice(0, 120), route: r.sid ? `chat/${r.sid}` : '' })
+    notifySafe({ type: 'release.failed', key: `release:${w.id}:${d.id}`, title: `发布失败：${w.name} → ${d.name}`, body: (error ?? '').slice(0, 120), route: r.sid ? `chat/${r.sid}` : `workspace/${w.id}`, project: w.id })
     backToEmployee(r, w, d)
   }
 }

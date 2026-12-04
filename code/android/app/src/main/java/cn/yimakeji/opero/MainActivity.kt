@@ -42,10 +42,13 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import cn.yimakeji.opero.data.Account
 import cn.yimakeji.opero.data.Api
 import cn.yimakeji.opero.i18n.t
 import cn.yimakeji.opero.lock.AppLock
+import cn.yimakeji.opero.push.ActionReceiver
+import cn.yimakeji.opero.push.CardActions
 import cn.yimakeji.opero.push.Notifier
 import cn.yimakeji.opero.push.PushClient
 import cn.yimakeji.opero.push.PushService
@@ -282,6 +285,28 @@ class MainActivity : FragmentActivity(), WebEnv {
     /** 点通知打开（operoapp://open?route=chat/<会话> 或通知带的 route）：交给网页打开那个会话 */
     private fun handle(i: Intent?) {
         if (i == null) return
+        // 通知上点了危险的卡片按钮（等你决定）：先弹指纹验证本人（/api/app/verified），过了再点（POST /api/messages/:msg/action）
+        val cardMsg = i.getStringExtra(ActionReceiver.EXTRA_MSG)
+        val cardAct = i.getStringExtra(ActionReceiver.EXTRA_ACTION)
+        if (cardMsg != null && cardAct != null) {
+            val title = i.getStringExtra(ActionReceiver.EXTRA_TITLE) ?: t("验证本人")
+            val nid = i.getIntExtra(ActionReceiver.EXTRA_NID, 0)
+            i.removeExtra(ActionReceiver.EXTRA_MSG); i.removeExtra(ActionReceiver.EXTRA_ACTION)
+            if (!Api.store.loggedIn) return
+            // 冷启动时界面还没起来：等到前台再弹指纹框
+            lifecycleScope.launch {
+                lifecycle.withResumed {
+                    verify(title, null) { ok ->
+                        if (ok) lifecycleScope.launch {
+                            val r = CardActions.run(cardMsg, cardAct)
+                            if (r.done) Notifier.cancel(this@MainActivity, nid)
+                            toast(r.text)
+                        }
+                    }
+                }
+            }
+            return
+        }
         val route = i.getStringExtra(Notifier.EXTRA_ROUTE) ?: i.data?.takeIf { it.scheme == "operoapp" }?.getQueryParameter("route")
         i.removeExtra(Notifier.EXTRA_ROUTE); i.data = null
         if (route == null || !Regex("^[\\w/?=&;.-]{1,160}$").matches(route) || !Api.store.loggedIn) return

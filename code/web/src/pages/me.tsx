@@ -147,7 +147,7 @@ export function SystemSettingsPage({ nav }: PageProps) {
             <Toggle on={s.aiDown} onChange={(v) => up({ aiDown: v })} />
           </div>
         </Section>}
-        {LIVE && <Section title="通知发到哪" right={<span className="sub">不装 App 也能收到</span>}><Row title="Telegram、Slack、企业微信、钉钉、飞书、邮件、Webhook" sub="要你决定的、出错的同时发到这些地方" chevron onClick={() => nav.push({ page: 'channels' })} /></Section>}
+        {LIVE && <Section title="通知发到哪" right={<span className="sub">不装 App 也能收到</span>}><Row title="手机、Telegram、Slack、企业微信、钉钉、飞书、邮件、Webhook" sub="按等级和项目分；免打扰、严重的追着响" chevron onClick={() => nav.push({ page: 'notify' })} /></Section>}
         {!LIVE && <Section title="通知发到哪" right={<span className="sub">不装 App 也能收到</span>}>
           <div className="pad chips">
             {['App 推送', 'Telegram', 'Slack', '邮件'].map((t) => (
@@ -315,6 +315,28 @@ function PhoneSection() {
         <span className="row-main"><span className="row-title">严重告警一直响</span><span className="row-sub">生产挂了这种，响到你点「我知道了」</span></span>
         <Toggle on={p.insistent} onChange={(v) => up({ insistent: v })} />
       </div>
+      {p.dndOn !== undefined && (
+        <div className="lrow col">
+          <div className="ntf-line">
+            <span className="row-main"><span className="row-title">这台手机的免打扰</span><span className="row-sub">时段里提醒照收、不响不弹；只管这台手机（Opero 那边的免打扰在「应用 → 通知」）</span></span>
+            <Toggle on={!!p.dndOn} onChange={(v) => up({ dndOn: v })} />
+          </div>
+          {p.dndOn && (
+            <>
+              <div className="ntf-inline">
+                <input type="time" value={p.dndFrom || '22:00'} onChange={(e) => e.target.value && up({ dndFrom: e.target.value })} aria-label="从" />
+                <span className="sub">到</span>
+                <input type="time" value={p.dndTo || '08:00'} onChange={(e) => e.target.value && up({ dndTo: e.target.value })} aria-label="到" />
+              </div>
+              <div className="chips">
+                <span className="sub">照响：</span>
+                <button type="button" className={'chip' + (p.dndCritical !== false ? ' on' : '')} onClick={() => up({ dndCritical: p.dndCritical === false })}>严重的</button>
+                <button type="button" className={'chip' + (p.dndDecide ? ' on' : '')} onClick={() => up({ dndDecide: !p.dndDecide })}>等你决定的</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
       <Row title="断开这台手机" sub={`现在连的是 ${p.server}`} onClick={() => requireVerify('断开这台手机', nativeUnpair)} />
     </Section>
   )

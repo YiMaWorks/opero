@@ -1,6 +1,7 @@
 // 项目拉代码失败：别只记在项目上（主人在聊天里看不到）——写进这个项目员工的聊天、推送给主人、项目上标出原因。
 import { all, get, put } from './db.ts'
-import { emit, push } from './bus.ts'
+import { emit } from './bus.ts'
+import { notifySafe } from './notifyhub.ts'
 import { addMsg, sessionFor } from './chat.ts'
 import type { Employee, Workspace } from './types.ts'
 
@@ -23,5 +24,5 @@ export function cloneFailed(w: Workspace, msg: string) {
   const hint = cloneHint(msg)
   const text = `项目「${w.name}」的代码没拉下来${hint ? `：${hint}` : ''}。\n原因：${msg.slice(-300)}\n处理好后到「项目 → ${w.name}」点「刷新」重新拉；或者直接给员工发消息，它开工前会再拉一次。`
   for (const e of all<Employee>('employees').filter((x) => x.workspace === w.id)) addMsg(sessionFor(e.id).id, { from: 'system', kind: 'system', text })
-  push({ kind: 'info', error: true, title: `项目「${w.name}」拉代码失败`, body: hint || msg.slice(-120), route: `workspace/${w.id}` })
+  notifySafe({ type: 'workspace.clone', key: `clone:${w.id}`, title: `项目「${w.name}」拉代码失败`, body: hint || msg.slice(-120), route: `workspace/${w.id}`, project: w.id })
 }

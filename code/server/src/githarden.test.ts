@@ -42,3 +42,12 @@ test('git 密码脚本只把令牌给允许的主机', () => {
   assert.equal(ask("Password for 'https://x@evil.example': "), '（不给）')
   assert.equal(ask("Password for 'https://codeup.aliyun.com.evil.example': "), '（不给）')
 })
+
+test('没有工作目录的项目：git 不在 Opero 自己的进程目录里跑（那可能是 Opero 自己的仓库）', async () => {
+  const { git } = await import('./git.ts')
+  const r = await git(['status', '--porcelain'], { cwd: '' })
+  assert.equal(r.code, 1)
+  assert.match(r.out, /没有工作目录/)
+  const v = await git(['version'])
+  assert.equal(v.code, 0)
+})

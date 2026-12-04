@@ -19,6 +19,7 @@ import { setupLink } from './setuptoken.ts'
 import { instanceHtml } from './sitehtml.ts'
 import * as agentUpgrade from './agentupgrade.ts'
 import * as inbox from './inbox.ts'
+import * as logwatch from './logwatch.ts'
 import './notify.ts' // 推送同时转给外部提醒渠道
 import type { Device } from './types.ts'
 
@@ -175,6 +176,7 @@ server.listen(cfg.port, cfg.host, () => {
   if (!auth.owner()) console.log(`还没有主人：打开 ${setupLink()} 设主人账号（链接只能用一次）`)
   startHealthLoop()
   inbox.start()
+  logwatch.start()
   startLocalProxy()
   startTriggerLoop()
   // Codex 订阅账号的用量每 10 分钟问一次（Claude 的在干活时报）

@@ -141,6 +141,8 @@ export interface Session {
 export interface Workspace {
   id: string
   name: string
+  /** 项目日志：扫哪些日志、扫到的问题交给谁（项目 → 日志） */
+  logWatch?: LogWatch
   provider: 'Codeup' | 'GitHub' | 'Gitea' | 'Gitee' | 'GitLab' | 'Git'
   credential?: string
   error?: string
@@ -214,13 +216,20 @@ export interface InboxItem {
 }
 /** 提醒发到外部的渠道 */
 export interface Notifier {
-  id: string; kind: 'email' | 'telegram' | 'slack' | 'wecom' | 'dingtalk' | 'feishu' | 'webhook'; name: string; events: ('decide' | 'error' | 'all')[]; enabled: boolean; cred: string
+  id: string; kind: 'email' | 'telegram' | 'slack' | 'wecom' | 'dingtalk' | 'feishu' | 'webhook'; name: string; enabled: boolean; cred: string
+  /** 只接这些项目的提醒；空 = 全部 */
+  projects?: string[]
   credName?: string; chatId?: string; smtpHost?: string; smtpPort?: number; smtpUser?: string; to?: string; lastOk?: number; lastError?: string
 }
 /** 登记的域名（DNS） */
 export interface Domain { id: string; domain: string; provider: 'cloudflare' | 'aliyun'; cred: string }
 
 /** 真的一套的问题清单（日志巡检记下来的线上问题） */
+export interface LogWatch { on: boolean; employee?: string; logs: ProjectLog[]; rules: LogRule[]; levelRule: boolean; ignores: string[] }
+export interface ProjectLog { id: string; server: string; kind: 'file' | 'dir' | 'service' | 'docker'; path: string; env: '生产' | '测试'; note?: string }
+export interface LogRule { id: string; name: string; match: string; level: 'critical' | 'high' | 'normal'; exclude?: string; on: boolean }
+export interface LogState { files: Record<string, { ino: string; off: number }>; since?: number; scanned?: number; error?: string; hits?: number; note?: string }
+
 export interface LiveIssue {
   id: string
   title: string
@@ -293,7 +302,7 @@ export interface Server {
   agentUpgrade?: { target: string; at: number; status: 'running' | 'ok' | 'failed' | 'waiting'; msg?: string }
   joinedAt?: number // 最近一次接入的时间（不是心跳）
   lastSeen?: number
-  executors?: { claude?: string | null; codex?: string | null; qwen?: string | null; codebuddy?: string | null }
+  executors?: { claude?: string | null; codex?: string | null; qwen?: string | null; codebuddy?: string | null; kimi?: string | null; qoder?: string | null; minimax?: string | null }
   /** 机器信息（Agent 心跳 / Opero 这台自己读，自动填） */
   sys?: { hostname: string; os: string; kernel: string; arch: string; cpuModel: string; cores: number; memGb: number; diskGb: number; ips: string[]; uptime: number }
   error?: string
@@ -488,7 +497,7 @@ export type PageName =
   | 'me' | 'meEdit' | 'settings' | 'system' | 'chatInfo' | 'usage' | 'security' | 'about' | 'habits' | 'customize'
   | 'chatSettings' | 'empPerms' | 'channels' | 'inbox' | 'knowledge' | 'flows'
   | 'diff' | 'queryResult' | 'profile' | 'placeholder'
-  | 'executors' | 'dataSourceAdd' | 'comingSoon' | 'history' | 'domains' | 'domain'
+  | 'executors' | 'dataSourceAdd' | 'comingSoon' | 'history' | 'domains' | 'domain' | 'notify' | 'notifyLog'
 
 export interface Route {
   page: PageName

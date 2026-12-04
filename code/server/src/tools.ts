@@ -13,9 +13,10 @@ import { isReadSql, resultText, runQuery } from './dbconn.ts'
 import { git, syncWorkspace } from './git.ts'
 import * as runner from './runner.ts'
 import { switchAndTell } from './branch.ts'
-import type { Card, Credential, DataSource, Deploy, Employee, KbDoc, LogSource, Release, SavedQuery, Server, ServerDir, Trigger, Workspace } from './types.ts'
+import type { Card, Credential, DataSource, Deploy, Employee, Issue, KbDoc, LogSource, ProjectLog, Release, SavedQuery, Server, ServerDir, Trigger, Workspace } from './types.ts'
 import { HttpError, match, type Ctx } from './http.ts'
 import * as notify from './notify.ts'
+import * as hub from './notifyhub.ts'
 import { makeTrigger } from './triggers.ts'
 import { applyDirs, cleanDirs, cleanLogs } from './serverdirs.ts'
 import * as pipes from './pipelines.ts'
@@ -24,6 +25,7 @@ import { buildNeed, checkCommand, policyOf } from './policy.ts'
 import { hostRes } from './resources.ts'
 import { buildScan } from './logscan.ts'
 import * as issues from './issues.ts'
+import * as logwatch from './logwatch.ts'
 import * as releases from './releases.ts'
 import { CERT_TYPES, certType, signFile } from './signing.ts'
 import { providerName } from './build.ts'
@@ -72,7 +74,7 @@ export const TOOLS = [
   { name: 'issue_list', description: 'List the issue list (production problems found in logs): id, title, status new/fixing/fixed/known/ignored, severity, count, where.', inputSchema: S({ status: { type: 'string', enum: ['new', 'fixing', 'fixed', 'known', 'ignored'] } }) },
   { name: 'issue_report', description: 'Record a production problem you found (e.g. with log_scan) in the issue list. Same key = same problem: the count goes up instead of a new entry. A new high-severity problem is shown to the owner as a card (fix / known / ignore). Report each distinct problem once per scan.', inputSchema: S({ title: str('short title, e.g. "支付回调签名失败"'), key: str('stable identity: exception type + failing class/line'), severity: { type: 'string', enum: ['high', 'mid', 'low'] }, server: str('server name or id'), workspace: str('workspace (project) name or id, if known'), sample: str('a short log sample / stack trace'), cause: str('likely cause, if you know'), count: { type: 'integer', description: 'occurrences seen in this scan' } }, ['title', 'key', 'severity']) },
   { name: 'issue_update', description: 'Update an issue: mark fixed after you fixed and verified it, add the cause, or reopen.', inputSchema: S({ id: str('issue id'), status: { type: 'string', enum: ['fixed', 'known', 'new'] }, cause: str('root cause'), note: str('short note') }, ['id']) },
-  { name: 'emp_create', description: 'Create a new AI employee (only if your profile allows managing employees). The owner approves a card first. Machines, databases and credentials are never granted here — the owner does that.', inputSchema: S({ name: str('a person\'s name, e.g. 思琪 / Emma (the job goes in role)'), role: str('short position tag shown after the name, e.g. 安卓开发 / 运维 / 日志值班'), title: str('one-line description of the job'), prompt: str('full role / rules prompt'), persona: str('personality / speaking style (optional)'), executor: { type: 'string', enum: ['Claude Code', 'Codex', 'Qwen Code', 'CodeBuddy Code'] }, workspace: str('workspace name or id it works in (optional)'), host: str('server name or id to run on (optional, default: Opero itself)') }, ['name', 'title', 'prompt']) },
+  { name: 'emp_create', description: 'Create a new AI employee (only if your profile allows managing employees). The owner approves a card first. Machines, databases and credentials are never granted here — the owner does that.', inputSchema: S({ name: str('a person\'s name, e.g. 思琪 / Emma (the job goes in role)'), role: str('short position tag shown after the name, e.g. 安卓开发 / 运维 / 日志值班'), title: str('one-line description of the job'), prompt: str('full role / rules prompt'), persona: str('personality / speaking style (optional)'), executor: { type: 'string', enum: ['Claude Code', 'Codex', 'Qwen Code', 'CodeBuddy Code', 'Kimi Code', 'Qoder CLI', 'MiniMax Code'] }, workspace: str('workspace name or id it works in (optional)'), host: str('server name or id to run on (optional, default: Opero itself)') }, ['name', 'title', 'prompt']) },
   { name: 'emp_update', description: 'Change another employee\'s title / role prompt / persona / workspace (only if your profile allows managing employees). The owner approves a card first. Its memory repo role section is rewritten on its next run.', inputSchema: S({ employee: str('employee id or name'), title: str('new one-line role'), prompt: str('new role prompt'), persona: str('new personality'), workspace: str('workspace name or id, or empty for its own folder') }, ['employee']) },
   { name: 'pr_create', description: 'Open a pull / merge request from the branch you work on into the workspace main branch (GitHub, GitLab, Gitee, Codeup). Opero pushes your branch first. Commit your work before calling.', inputSchema: S({ title: str('PR title'), body: str('what changed, how to test'), workspace: str('workspace (default: yours)'), target: str('target branch (default: the workspace branch)') }, ['title']) },
   { name: 'pr_status', description: 'Check a pull / merge request you opened: open / merged / closed, and whether it has conflicts. Without id: your latest ones.', inputSchema: S({ id: str('PR number / id (optional)') }) },
@@ -87,7 +89,7 @@ export const TOOLS = [
   { name: 'saved_query', description: 'Saved queries (shown as one-click menus for the owner): list, save, delete.', inputSchema: S({ action: { type: 'string', enum: ['list', 'save', 'delete'] }, name: str('query name'), database: str('database name or id (save)'), sql: str('SQL, ideally read-only (save)'), id: str('query id (delete)') }, ['action']) },
   { name: 'kb_delete', description: 'Delete a document from the shared knowledge base.', inputSchema: S({ id: str('doc id'), title: str('or the title') }) },
   { name: 'schedule_run', description: 'Run a scheduled / webhook task right now (schedule_list for names).', inputSchema: S({ name: str('task name or id') }, ['name']) },
-  { name: 'notify_manage', description: 'Where the owner\'s reminders go (Telegram, Slack, WeCom, DingTalk, Feishu, email, webhook) and where the inbox receives from: list, test (send a test reminder), update (enabled, events: decide / error / all). Turning reminders off or dropping "decide" needs the owner in person. Adding a channel needs its token: ask the owner (request_credential / the 消息渠道 page).', inputSchema: S({ action: { type: 'string', enum: ['list', 'test', 'update'] }, id: str('channel id (from list)'), enabled: { type: 'boolean' }, events: { type: 'array', items: { type: 'string', enum: ['decide', 'error', 'all'] } } }, ['action']) },
+  { name: 'notify_manage', description: 'The notification center (应用 → 通知). list = channels (Telegram, Slack, WeCom, DingTalk, Feishu, email, webhook), App phones, which level goes where, message types and their levels, quiet hours / repeat / alarm / fallback settings; events = recent notification records (sent / skipped + why, per-channel result); test (id = a channel, or level = send a test through the whole pipeline); update a channel (enabled, projects = only these project ids, [] = all); set_level of a message type (type, level: critical / high / normal / low / auto); config (repeatMin, quiet {on, from, to, pass}, alarm {on, everyMin, max}, fallback {on, afterMin}); send = remind the owner yourself (title, body, level up to high, key = same thing → not repeated, project). Turning reminders off, lowering a level or loosening settings needs the owner in person. Adding a channel needs its token: ask the owner (request_credential / the 通知 page).', inputSchema: S({ action: { type: 'string', enum: ['list', 'events', 'test', 'update', 'set_level', 'config', 'send'] }, id: str('channel id (from list)'), enabled: { type: 'boolean' }, projects: { type: 'array', items: { type: 'string' } }, type: str('message type code (from list)'), level: { type: 'string', enum: ['critical', 'high', 'normal', 'low', 'auto'] }, repeatMin: { type: 'integer' }, quiet: { type: 'object' }, alarm: { type: 'object' }, fallback: { type: 'object' }, title: str('send: title'), body: str('send: text'), key: str('send: same thing → not repeated within the repeat window'), project: str('send: project name or id'), status: str('events: sent / partial / failed / skipped'), limit: { type: 'integer' } }, ['action']) },
   { name: 'credential_manage', description: 'Manage existing credentials without seeing their values: rename; grant / revoke an employee\'s use of one (granting always needs the owner in person); delete (owner in person). To get a NEW credential use request_credential.', inputSchema: S({ action: { type: 'string', enum: ['rename', 'grant', 'revoke', 'delete'] }, credential: str('credential name or id'), name: str('new name (rename)'), employee: str('employee name / role / id (grant, revoke; default: you)') }, ['action', 'credential']) },
   { name: 'audit_search', description: 'Search the operation log (who did what, when; employees and the owner).', inputSchema: S({ q: str('keyword (server, file, action…)'), who: str('employee name'), limit: { type: 'integer' } }) },
   { name: 'usage_get', description: 'Cost and usage: per employee, per project, this month vs budget.', inputSchema: S({}) },
@@ -95,8 +97,8 @@ export const TOOLS = [
   { name: 'settings_get', description: 'Read the system settings (run summary, production protection, theme, language, reminder level, global budget, quick phrases, the owner\'s habits).', inputSchema: S({}) },
   { name: 'settings_set', description: 'Change system settings. Turning production protection off, raising / removing the global budget, turning off budget stop, or changing the owner\'s habits (the rules all employees follow) needs the owner in person.', inputSchema: S({ runSummary: { type: 'boolean' }, prodProtect: { type: 'boolean' }, theme: { type: 'string', enum: ['system', 'light', 'dark'] }, lang: str('auto / zh-CN / zh-TW / en / ja / de / fr / ar'), notify: { type: 'string', enum: ['decide', 'all', 'none'] }, budget: { type: 'number' }, budgetStop: { type: 'boolean' }, phrases: { type: 'array', items: { type: 'string' } }, habits: str('the owner\'s habits, one per line') }) },
   { name: 'workspace_update', description: 'Change a project\'s settings: rename, preview URL. (Projects always auto commit & push after each round — that is the standard, not a setting. Builds: build_set; release targets: release_target_set.)', inputSchema: S({ workspace: str('project (default: yours)'), name: str('new name'), preview: str('preview URL') }) },
-  { name: 'ai_status', description: 'Subscription accounts include remaining usage (5-hour window and week, % left and reset time). AI executors: which are installed (Claude Code, Codex, Qwen Code, CodeBuddy Code) and which accounts exist (names only), default, usage limits. Adding accounts / logging in is the owner\'s job.', inputSchema: S({}) },
-  { name: 'ai_install', description: 'Install an AI executor (as the AI user, via the official script / npm) on Opero\'s machine or an Agent server.', inputSchema: S({ executor: { type: 'string', enum: ['Claude Code', 'Codex', 'Qwen Code', 'CodeBuddy Code'] }, server: str('server name (default: Opero itself)') }, ['executor']) },
+  { name: 'ai_status', description: 'Subscription accounts include remaining usage (5-hour window and week, % left and reset time). AI executors: which are installed (Claude Code, Codex, Qwen Code, CodeBuddy Code, Kimi Code, Qoder CLI, MiniMax Code) and which accounts exist (names only), default, usage limits. Adding accounts / logging in is the owner\'s job.', inputSchema: S({}) },
+  { name: 'ai_install', description: 'Install an AI executor (as the AI user, via the official script / npm) on Opero\'s machine or an Agent server.', inputSchema: S({ executor: { type: 'string', enum: ['Claude Code', 'Codex', 'Qwen Code', 'CodeBuddy Code', 'Kimi Code', 'Qoder CLI', 'MiniMax Code'] }, server: str('server name (default: Opero itself)') }, ['executor']) },
   { name: 'egress_manage', description: 'Network egress rules: when Opero itself cannot reach an address (mailbox IMAP/SMTP, notification channels like Telegram/Slack, AI keys, image generation, DNS, pipelines, code hosting APIs…), route connections to that domain (and its subdomains) through another server\'s Agent that can. action=list: rules + recent connection failures (start here when something "can\'t connect"); test: try host[:port] directly and via a server; set: add/change a rule (tests first, saves only if it connects through that server; force=true saves anyway); delete. via = server name/id with an Agent, or "direct" for an exception. lan=true (allow private/intranet addresses) needs the owner in person.', inputSchema: S({ action: { type: 'string', enum: ['list', 'test', 'set', 'delete'] }, host: str('domain, IP, URL or email address, optionally with :port (e.g. imap.gmail.com:993)'), via: str('server name or id (must have an Agent), or "direct"'), port: { type: 'integer', description: 'port to test with (default from host, else 443)' }, lan: { type: 'boolean' }, note: str('what it is for (optional)'), force: { type: 'boolean' } }, ['action']) },
   { name: 'domain_manage', description: 'Register a domain in Opero (with a DNS credential: Cloudflare API token or Aliyun AccessKey) or remove one (owner in person). Records: dns_list / dns_set / dns_delete.', inputSchema: S({ action: { type: 'string', enum: ['add', 'remove'] }, domain: str('example.com'), provider: { type: 'string', enum: ['cloudflare', 'aliyun'] }, credential: str('credential name or id (add)') }, ['action', 'domain']) },
   { name: 'sign_package', description: 'Sign an .apk / .aab in your working directory with one of the owner\'s signing certificates (you never see the keystore or passwords). Without arguments: list the certificates you may use. Writes <name>-signed.apk next to it.', inputSchema: S({ path: str('absolute path of the apk / aab (inside your workspace)'), cert: str('certificate name') }) },
@@ -122,7 +124,8 @@ export const TOOLS = [
   { name: 'schedule_set', description: 'Create or change a scheduled task (trigger) that hands an employee a message on a schedule or when a webhook is called. The owner just says it in chat ("每天 18:00 给我发小结") — you set it up. when: 每 N 分钟 (≥5) / 每 N 小时 / 每天 HH:MM / 工作日 HH:MM / 每周一 HH:MM / webhook. Default employee: you. Write prompt as the full instruction the employee gets each time.', inputSchema: S({ id: str('existing trigger id to change (schedule_list); omit to create'), when: str('schedule rule (see description) or "webhook"'), prompt: str('what the employee is told each time'), employee: str('employee name or id (default: you)'), name: str('short name (optional, auto)'), enabled: { type: 'boolean' }, webhook_secret: str('webhooks only: "generate" = require a signature with a new secret (returned once; put it in GitHub "Secret" / GitLab "Secret token", or sign X-Opero-Signature: sha256=HMAC-SHA256(secret, body)); "none" = no signature') }) },
   { name: 'schedule_delete', description: 'Delete a scheduled task (trigger) by id.', inputSchema: S({ id: str('trigger id') }, ['id']) },
   { name: 'server_dir_set', description: 'Register (or remove) a directory on a server: read = employees may read it, write = employees may read and write it (Opero grants the AI user ACL access), deploy = releases may deploy into it. Use when you need access to a dir or a release needs a deploy dir. Write access on production servers asks the owner first.', inputSchema: S({ server: str('server name or id'), path: str('absolute path, at least two levels'), mode: { type: 'string', enum: ['read', 'write', 'deploy'] }, note: str('what it is (optional)'), remove: { type: 'boolean' } }, ['server', 'path']) },
-  { name: 'log_register', description: 'Register (or remove) a log on a server so log_scan and the owner\'s log viewer find it: file (absolute path, may contain *), dir (all *.log inside) or service (systemd unit). Find the real log locations yourself first (server_exec: ls, systemctl, the app config).', inputSchema: S({ server: str('server name or id'), kind: { type: 'string', enum: ['file', 'dir', 'service'] }, path: str('path or service name'), note: str('what it is (optional)'), remove: { type: 'boolean' } }, ['server', 'kind', 'path']) },
+  { name: 'log_register', description: 'Register (or remove) a log. With workspace: add it to that project\'s log scanning (项目 → 日志: Opero reads new lines every minute and hands problems to the project\'s log employee; env 测试 = only recorded). Without workspace: register it on the server so log_scan and the owner\'s log viewer find it. kind: file (absolute path, may contain *), dir (all *.log inside), service (systemd unit), docker (container, project logs only). Find the real log locations yourself first (server_exec: ls, systemctl, docker ps, the app config).', inputSchema: S({ server: str('server name or id'), kind: { type: 'string', enum: ['file', 'dir', 'service', 'docker'] }, path: str('path, service or container name'), workspace: str('project name or id: add to its log scanning'), env: { type: 'string', enum: ['生产', '测试'] }, note: str('what it is (optional)'), remove: { type: 'boolean' } }, ['server', 'kind', 'path']) },
+  { name: 'log_watch', description: 'A project\'s log scanning (项目 → 日志). When the owner asks you to watch / monitor / listen to the project\'s logs, call adopt: it adds every log Opero knows from the project\'s release targets (deploy directory, the systemd service restarted after deploy; test targets as 测试 = only recorded), makes you the responsible employee if none is set, and turns scanning on — then add anything else with log_register workspace=…. show (logs, state, rules, recent issues, suggestions), set (on, employee = who gets the problems, levelRule = also catch ERROR / FATAL lines), rule_add (name, match = keyword or /regex/, level critical / high / normal, exclude), rule_remove (rule = id or name), ignore (text: lines containing it are not problems any more), scan (scan now). Logs are added with log_register workspace=…', inputSchema: S({ workspace: str('project name or id (default: yours)'), action: { type: 'string', enum: ['show', 'adopt', 'set', 'rule_add', 'rule_remove', 'ignore', 'scan'] }, on: { type: 'boolean' }, employee: str('employee name or id'), levelRule: { type: 'boolean' }, name: str('rule name'), match: str('keyword or /regex/'), level: { type: 'string', enum: ['critical', 'high', 'normal'] }, exclude: str('rule: not a hit if the line also has these words'), rule: str('rule id or name'), text: str('ignore: text') }, ['action']) },
   { name: 'release_status', description: 'Show recent releases (or one by id): steps, error, and the last part of the build / deploy output.', inputSchema: S({ id: str('release id (optional)'), workspace: str('workspace name or id (optional)') }) },
 ]
 
@@ -246,7 +249,8 @@ async function callTool0(run: Run, name: string, args: any): Promise<ToolResult>
       return ok(`已删掉「${t.name}」`)
     }
     case 'server_dir_set': return serverDirSet(run, emp, args)
-    case 'log_register': return logRegister(emp, args)
+    case 'log_register': return logRegister(run, emp, args)
+    case 'log_watch': return logWatchTool(run, emp, args)
     case 'pipeline_read': return pipelineRead(emp, args)
     case 'release_target_set': return releaseTargetSet(emp, args)
     case 'request_credential': return requestCredential(emp, args)
@@ -687,22 +691,63 @@ async function scheduleRun(run: Run, emp: Employee, a: { name?: string }): Promi
   if (!t) return fail('没有这个定时 / Webhook 任务（schedule_list 看）')
   return gated(run, emp, { lvl: 'write', title: `现在跑一次「${t.name}」`, detail: '' }, (v) => callApi('POST', `/api/triggers/${t.id}/run`, undefined, v))
 }
-async function notifyManage(run: Run, emp: Employee, a: { action?: string; id?: string; enabled?: boolean; events?: string[] }): Promise<ToolResult> {
-  if (!a.action || a.action === 'list') return ok(JSON.stringify({
-    sendTo: all<notify.Notifier>('notifiers').map((n) => ({ ...notify.pub(n), note: '提醒发到这里' })),
-    receiveFrom: all<inbox.Channel>('channels').map((c) => ({ ...inbox.pubCh(c), note: '收件箱从这里收' })),
-  }, null, 1))
+type NotifyArgs = { action?: string; id?: string; enabled?: boolean; projects?: string[]; type?: string; level?: string; repeatMin?: number; quiet?: any; alarm?: any; fallback?: any; title?: string; body?: string; key?: string; project?: string; status?: string; limit?: number }
+async function notifyManage(run: Run, emp: Employee, a: NotifyArgs): Promise<ToolResult> {
+  const act = a.action || 'list'
+  if (act === 'list') {
+    const o = hub.overview()
+    const nts = all<notify.Notifier>('notifiers')
+    const nameOf = (id: string) => nts.find((n) => n.id === id)?.name ?? id
+    return ok(JSON.stringify({
+      levels: Object.fromEntries(hub.LEVELS.map((l) => [l, { name: hub.LEVEL_ZH[l], app: o.cfg.ways[l].app, channels: o.cfg.ways[l].channels.map(nameOf) }])),
+      types: o.types.map((t) => ({ type: t.code, name: t.name, level: t.level, default: t.def, pending: t.pending || undefined })),
+      channels: nts.map((n) => ({ ...notify.pub(n), projects: n.projects?.length ? n.projects : '全部项目' })),
+      phones: o.devices.map((d) => ({ name: d.name, platform: d.platform, enabled: d.enabled, seen: d.seen ? new Date(d.seen).toLocaleString('zh-CN') : undefined })),
+      repeatMin: o.cfg.repeatMin, quiet: o.cfg.quiet, alarm: o.cfg.alarm, fallback: o.cfg.fallback, activeAlarms: o.alarms.length,
+      receiveFrom: all<inbox.Channel>('channels').map((c) => ({ ...inbox.pubCh(c), note: '收件箱从这里收' })),
+    }, null, 1))
+  }
+  if (act === 'events') return ok(JSON.stringify(hub.listEvents({ status: a.status, type: a.type, limit: Math.min(100, Number(a.limit) || 30) }).map((e) => ({ id: e.id, at: new Date(e.ts).toLocaleString('zh-CN'), type: e.typeName, level: hub.LEVEL_ZH[e.level], title: e.title, status: e.status, why: hub.reasonText(e.reason) || undefined, results: e.results.map((r) => `${r.name}：${r.ok === undefined ? '发出' : r.ok ? '成功' : `失败 ${r.error ?? ''}`}`) })), null, 1))
+  if (act === 'send') {
+    if (!a.title?.trim()) return fail('要有标题 title')
+    // 员工自己发的最高到「重要」：不能用「严重」吵主人（严重的会追着响）
+    const lv = hub.levelOf(a.level) ?? 'normal'
+    const level = lv === 'critical' ? 'high' : lv
+    const ws = a.project ? all<Workspace>('workspaces').find((w) => w.id === a.project || w.name === a.project) : emp.workspace ? get<Workspace>('workspaces', emp.workspace) : undefined
+    const e = hub.notify({ type: 'emp.notify', level, key: a.key ? `emp:${emp.id}:${a.key}` : undefined, title: `${emp.name}：${a.title.trim().slice(0, 120)}`, body: a.body, route: `chat/${sessionFor(emp.id).id}`, project: ws?.id })
+    return ok(e.status === 'skipped' ? `没发：${hub.reasonText(e.reason)}` : `已提醒主人（${hub.LEVEL_ZH[e.level]}${lv === 'critical' ? '，员工发的最高到重要' : ''}）`)
+  }
+  if (act === 'test' && !a.id) {
+    const lv = hub.levelOf(a.level) ?? 'normal'
+    return gated(run, emp, { lvl: 'write', title: `发一条「${hub.LEVEL_ZH[lv]}」测试提醒`, detail: '按现在的设置走一遍：App 推送和这个等级勾的渠道' }, (v) => callApi('POST', '/api/notify/test', { level: lv }, v))
+  }
+  if (act === 'set_level') {
+    const t = a.type ? hub.typeOf(a.type) : undefined
+    if (!t) return fail('没有这种消息（action=list 看 types）')
+    const lv = a.level === 'auto' ? 'auto' : hub.levelOf(a.level)
+    if (!lv) return fail('level：critical / high / normal / low / auto')
+    const rank = (x: string) => ['low', 'normal', 'high', 'critical'].indexOf(x)
+    const lower = lv === 'auto' || t.level === 'auto' || rank(lv) < rank(t.level)
+    return gated(run, emp, { lvl: lower ? 'owner' : 'write', title: `「${t.name}」的等级 → ${lv === 'auto' ? '跟随来源' : hub.LEVEL_ZH[lv]}`, detail: `现在：${t.level === 'auto' ? '跟随来源' : hub.LEVEL_ZH[t.level]}` }, (v) => callApi('PUT', `/api/notify/types/${encodeURIComponent(t.code)}`, { level: lv }, v))
+  }
+  if (act === 'config') {
+    const body = Object.fromEntries((['repeatMin', 'quiet', 'alarm', 'fallback'] as const).filter((k) => a[k] !== undefined).map((k) => [k, k === 'repeatMin' ? a[k] : { ...hub.config()[k], ...a[k] }]))
+    if (!Object.keys(body).length) return fail('要改什么：repeatMin / quiet / alarm / fallback')
+    return gated(run, emp, { lvl: 'owner', title: '改通知设置', detail: JSON.stringify(body) }, (v) => callApi('PUT', '/api/notify', body, v))
+  }
   const n = all<notify.Notifier>('notifiers').find((x) => x.id === a.id)
   const ch = n ? undefined : all<inbox.Channel>('channels').find((x) => x.id === a.id)
   if (!n && !ch) return fail('没有这个渠道（action=list 看 id）')
-  if (a.action === 'test') {
+  if (act === 'test') {
     if (!n) return fail('只有「提醒发到哪」的渠道能测试')
     return gated(run, emp, { lvl: 'write', title: `给「${n.name}」发一条测试提醒`, detail: '' }, (v) => callApi('POST', `/api/notifiers/${n.id}/test`, undefined, v))
   }
-  // 关掉提醒 / 少提醒 = 主人可能漏掉要他决定的事：主人本人确认
-  const fewer = a.enabled === false || (n && Array.isArray(a.events) && !a.events.includes('decide') && (n.events ?? []).includes('decide'))
-  const body = { ...(typeof a.enabled === 'boolean' ? { enabled: a.enabled } : {}), ...(n && Array.isArray(a.events) ? { events: a.events } : {}) }
-  if (!Object.keys(body).length) return fail('要改什么：enabled / events（decide、error、all）')
+  if (act !== 'update') return fail('action：list / events / test / update / set_level / config / send')
+  const projects = n && Array.isArray(a.projects) ? a.projects.map((p) => all<Workspace>('workspaces').find((w) => w.id === p || w.name === p)?.id).filter((x): x is string => !!x) : undefined
+  // 关掉提醒 / 只接部分项目 = 主人可能漏掉要他决定的事：主人本人确认
+  const fewer = a.enabled === false || (projects !== undefined && projects.length > 0)
+  const body = { ...(typeof a.enabled === 'boolean' ? { enabled: a.enabled } : {}), ...(projects !== undefined ? { projects } : {}) }
+  if (!Object.keys(body).length) return fail('要改什么：enabled / projects')
   return gated(run, emp, { lvl: fewer ? 'owner' : 'write', title: n ? `改提醒渠道「${n.name}」` : `改收件渠道「${ch!.name}」`, detail: JSON.stringify(body) }, (v) => callApi('PUT', `/api/${n ? 'notifiers' : 'channels'}/${a.id}`, body, v))
 }
 async function credentialManage(run: Run, emp: Employee, a: { action?: string; credential?: string; name?: string; employee?: string }): Promise<ToolResult> {
@@ -760,7 +805,7 @@ async function aiStatus(): Promise<ToolResult> {
   const w = (x?: { used: number; resetsAt?: number }) => (x ? { usedPercent: x.used, leftPercent: Math.max(0, 100 - x.used), resetsAt: x.resetsAt ? new Date(x.resetsAt).toLocaleString('zh-CN') : undefined } : undefined)
   const acc = (l?: any[]) => (l ?? []).map((x) => ({ name: x.name, isDefault: x.isDefault, subscription: x.sub, limitedUntil: x.limitedUntil || undefined, plan: x.plan || undefined,
     ...(x.quota ? { fiveHour: w(x.quota.five), week: w(x.quota.week), quotaUpdated: x.quota.at ? new Date(x.quota.at).toLocaleString('zh-CN') : undefined, quotaError: x.quota.err } : {}) }))
-  return ok(JSON.stringify({ installed: { claude: d.claude, codex: d.codex, qwen: d.qwen, codebuddy: d.codebuddy }, accounts: { claude: acc(d.claudeAccounts), codex: acc(d.codexAccounts), qwen: acc(d.qwenAccounts), codebuddy: acc(d.codebuddyAccounts) }, note: '加账号 / 登录要主人在「应用 → AI 执行器」里做（令牌员工拿不到）' }, null, 1))
+  return ok(JSON.stringify({ installed: Object.fromEntries(runner.EXEC_KINDS.map((k) => [k, (d as any)[k]])), accounts: Object.fromEntries(runner.EXEC_KINDS.map((k) => [k, acc((d as any)[`${k}Accounts`])])), note: '加账号 / 登录要主人在「应用 → AI 执行器」里做（令牌员工拿不到）' }, null, 1))
 }
 async function aiInstall(run: Run, emp: Employee, a: { executor?: string; server?: string }): Promise<ToolResult> {
   const name = runner.EXEC_NAMES[runner.kindOf(String(a.executor ?? ''))]
@@ -1044,10 +1089,79 @@ async function serverDirSet(run: Run, emp: Employee, a: { server?: string; path?
   if (a.remove) return ok(`已去掉 ${sv.name} 上的 ${p}`)
   return got?.ok === false ? fail(`登记了，但开权限没成：${got.error}`) : ok(`已登记 ${sv.name} 上的 ${p}（${a.mode ?? 'read'}）`)
 }
-function logRegister(emp: Employee, a: { server?: string; kind?: string; path?: string; note?: string; remove?: boolean }): ToolResult {
+async function logWatchTool(run: Run, emp: Employee, a: { workspace?: string; action?: string; on?: boolean; employee?: string; levelRule?: boolean; name?: string; match?: string; level?: string; exclude?: string; rule?: string; text?: string }): Promise<ToolResult> {
+  const w = findWs(String(a.workspace ?? '') || emp.workspace)
+  if (!w) return fail('没有这个项目（不填就是你自己的项目）')
+  const lw = logwatch.watchOf(w)
+  const put1 = (title: string, body: Record<string, unknown>) => gated(run, emp, { lvl: 'write', title: `项目「${w.name}」日志扫描：${title}`, detail: JSON.stringify(body) }, (v) => callApi('PUT', `/api/workspaces/${w.id}/logwatch`, body, v))
+  switch (a.action) {
+    case 'show': {
+      const svName = (id: string) => get<Server>('servers', id)?.name ?? id
+      return ok(JSON.stringify({
+        on: lw.on, employee: lw.employee ? get<Employee>('employees', lw.employee)?.name : '（没选）', levelRule: lw.levelRule, ignores: lw.ignores,
+        logs: lw.logs.map((l) => { const st = logwatch.stateOf(l.id); return { server: svName(l.server), kind: l.kind, path: l.path, env: l.env, scanned: st?.scanned ? new Date(st.scanned).toLocaleString('zh-CN') : '还没扫', error: st?.error, note: st?.note, hits: st?.hits } }),
+        rules: lw.rules,
+        suggestions: logwatch.suggest(w).map((x) => ({ server: get<Server>('servers', x.server)?.name ?? x.server, kind: x.kind, path: x.path, env: x.env, from: `发布目标「${x.from}」的${x.why}` })),
+        issues: all<Issue>('issues').filter((i) => i.workspace === w.id && i.reporter === 'logwatch').sort((x, y) => y.last - x.last).slice(0, 20).map(issues.summary),
+      }, null, 1))
+    }
+    case 'adopt': {
+      // 主人说「监听我们的日志」：把发布目标里知道的日志都加上，没人负责就是你，打开扫描
+      const sg = logwatch.suggest(w)
+      const logs = [...lw.logs, ...sg.map((x) => ({ id: '', server: x.server, kind: x.kind, path: x.path, env: x.env }))]
+      if (!logs.length) return fail('这个项目还没有发到服务器的发布目标，不知道日志在哪：先找到日志位置（server_exec 看部署目录、systemctl、docker ps），用 log_register workspace=… 加')
+      const body = { logs, on: true, ...(lw.employee ? {} : { employee: emp.id }) }
+      const svName = (id: string) => get<Server>('servers', id)?.name ?? id
+      const what = sg.length ? sg.map((x) => `${svName(x.server)} · ${x.kind === 'service' ? `服务 ${x.path}` : x.path}（${x.env}，${x.why}）`).join('\n') : '（发布目标里的都已经加过了）'
+      const r = await put1(`监听日志${lw.employee ? '' : '，交给我'}`, body)
+      if (r.isError) return r
+      return ok(`已经在扫「${w.name}」的日志（每分钟读新增的），扫到的问题交给${lw.employee ? get<Employee>('employees', lw.employee)?.name ?? '负责的员工' : '你'}。\n加上的：\n${what}\n不在里面的（nginx、别的程序写的）用 log_register workspace=… 再加。`)
+    }
+    case 'set': {
+      const body: Record<string, unknown> = {}
+      if (typeof a.on === 'boolean') body.on = a.on
+      if (typeof a.levelRule === 'boolean') body.levelRule = a.levelRule
+      if (a.employee !== undefined) { const e = findEmpAny(a.employee); if (!e) return fail('没有这个员工'); body.employee = e.id }
+      if (!Object.keys(body).length) return fail('要改什么：on / employee / levelRule')
+      return put1(Object.keys(body).join('、'), body)
+    }
+    case 'rule_add': {
+      if (!a.match?.trim()) return fail('match：关键词或 /正则/')
+      const rule = { name: a.name || a.match, match: a.match, level: a.level ?? 'high', exclude: a.exclude, on: true }
+      return put1(`登记「${rule.name}」`, { rules: [...lw.rules, rule] })
+    }
+    case 'rule_remove': {
+      const rest = lw.rules.filter((r) => r.id !== a.rule && r.name !== a.rule)
+      if (rest.length === lw.rules.length) return fail('没有这条规则（show 看）')
+      return put1(`去掉规则「${a.rule}」`, { rules: rest })
+    }
+    case 'ignore':
+      if (!a.text?.trim()) return fail('text：有这些字的行以后不算问题')
+      return put1(`以后不管「${a.text}」`, { ignores: [...lw.ignores, a.text.trim()] })
+    case 'scan': {
+      const r = await logwatch.scanProject(w)
+      return ok(`${r.live ? `${r.live} 条是实时读的（Agent / Opero 自己，扫到马上记）；` : ''}${r.scanned ? `只用 SSH 的 ${r.scanned} 条刚读了一次；` : ''}新问题 ${r.handed} 个，十几秒后交给负责的员工（show 看结果）`)
+    }
+  }
+  return fail('action：show / set / rule_add / rule_remove / ignore / scan')
+}
+async function logRegister(run: Run, emp: Employee, a: { server?: string; kind?: string; path?: string; note?: string; remove?: boolean; workspace?: string; env?: string }): Promise<ToolResult> {
   const sv = findServer(String(a.server ?? ''))
   if (!sv) return fail('没有这台服务器（list_servers 看）')
   const p = String(a.path ?? '').trim()
+  if (a.workspace) {
+    const w = findWs(a.workspace)
+    if (!w) return fail('没有这个项目')
+    const lw = logwatch.watchOf(w)
+    const rest = lw.logs.filter((x) => !(x.server === sv.id && x.path === p && x.kind === a.kind))
+    if (!a.remove && rest.length === lw.logs.length) {
+      const err = logwatch.checkLog({ server: sv.id, kind: a.kind as ProjectLog['kind'], path: p })
+      if (err) return fail(err)
+    }
+    const logs = a.remove ? rest : [...rest, { id: '', server: sv.id, kind: a.kind as ProjectLog['kind'], path: p, env: a.env === '测试' ? '测试' : '生产', ...(a.note ? { note: a.note } : {}) }]
+    return gated(run, emp, { lvl: 'write', title: a.remove ? `项目「${w.name}」不再扫 ${sv.name} 的 ${p}` : `项目「${w.name}」扫 ${sv.name} 的日志 ${p}`, detail: a.remove ? '' : `${a.kind} · ${a.env === '测试' ? '测试环境（只记不交）' : '生产'}` }, (v) => callApi('PUT', `/api/workspaces/${w.id}/logwatch`, { logs }, v))
+  }
+  if (a.kind === 'docker') return fail('docker 容器只能登记到项目（带 workspace）')
   const rest = (sv.logSrc ?? []).filter((x) => !(x.path === p && x.kind === a.kind))
   let logSrc: LogSource[]
   try { logSrc = a.remove ? rest : cleanLogs([...rest, { kind: a.kind, path: p, note: a.note }]) } catch (e) { return fail((e as Error).message) }

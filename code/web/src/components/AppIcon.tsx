@@ -2,7 +2,7 @@
 // 应用页磁贴、「这套 Opero 的配置」、电脑侧栏都用这一套；新加应用在 APP_ICONS 里加一行。
 import type { LucideIcon } from 'lucide-react'
 import {
-  BookOpen, Bot, ChartColumn, Database, FileClock, Globe, Inbox, Info, KeyRound, LayoutGrid, MessagesSquare, Puzzle, Rocket,
+  BellRing, BookOpen, Bot, ChartColumn, Database, FileClock, Globe, Inbox, Info, KeyRound, LayoutGrid, MessagesSquare, Puzzle, Rocket,
   Server, Settings, ShieldAlert, Workflow, Zap,
 } from 'lucide-react'
 
@@ -15,6 +15,7 @@ export const APP_ICONS: Record<string, { icon: LucideIcon; color: string }> = {
   domains: { icon: Globe, color: '#0EA5E9' },
   inbox: { icon: Inbox, color: '#6366F1' },
   channels: { icon: MessagesSquare, color: '#10B981' },
+  notify: { icon: BellRing, color: '#E11D48' },
   triggers: { icon: Zap, color: '#F97316' },
   knowledge: { icon: BookOpen, color: '#22A06B' },
   audit: { icon: FileClock, color: '#64748B' },

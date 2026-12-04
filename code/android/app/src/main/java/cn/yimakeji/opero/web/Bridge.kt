@@ -84,6 +84,12 @@ open class Bridge(protected val host: Host) {
             put("lockAfter", s.lockAfter)
             put("pushEnabled", s.pushEnabled)
             put("insistent", s.insistent)
+            // 这台手机自己的免打扰（0.7.0）：时段里照显示、不响不弹；严重 / 等你决定可以照响
+            put("dndOn", s.dndOn)
+            put("dndFrom", hhmm(s.dndFrom))
+            put("dndTo", hhmm(s.dndTo))
+            put("dndCritical", s.dndCritical)
+            put("dndDecide", s.dndDecide)
         }.toString()
     }
 
@@ -95,8 +101,21 @@ open class Bridge(protected val host: Host) {
         if (o.has("lockAfter")) s.lockAfter = o.optInt("lockAfter", 60)
         if (o.has("pushEnabled")) s.pushEnabled = o.optBoolean("pushEnabled")
         if (o.has("insistent")) s.insistent = o.optBoolean("insistent")
+        if (o.has("dndOn")) s.dndOn = o.optBoolean("dndOn")
+        minutes(o.optString("dndFrom"))?.let { s.dndFrom = it }
+        minutes(o.optString("dndTo"))?.let { s.dndTo = it }
+        if (o.has("dndCritical")) s.dndCritical = o.optBoolean("dndCritical")
+        if (o.has("dndDecide")) s.dndDecide = o.optBoolean("dndDecide")
         host.shellChanged()
     }
+}
+
+private fun hhmm(m: Int) = "%02d:%02d".format(m / 60, m % 60)
+/** "22:00" → 1320；不是 HH:MM 回 null */
+private fun minutes(v: String): Int? {
+    val m = Regex("^(\\d{1,2}):(\\d{2})$").matchEntire(v.trim()) ?: return null
+    val h = m.groupValues[1].toInt(); val mm = m.groupValues[2].toInt()
+    return if (h in 0..23 && mm in 0..59) h * 60 + mm else null
 }
 
 /** 压在上面的嵌入页多一个 close（网页看到有它才显示「关闭」）；页签根上的页面用 [Bridge]，没有关闭 */

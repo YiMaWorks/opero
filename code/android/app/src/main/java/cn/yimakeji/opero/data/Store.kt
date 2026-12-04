@@ -80,6 +80,43 @@ class Store(ctx: Context) {
         get() = sp.getBoolean("insistent", true)
         set(v) { sp.edit().putBoolean("insistent", v).apply() }
 
+    /** 通知场景设置的版本（长轮询的 sceneV）和场景列表（GET /api/app/notify-scenes 原样存） */
+    var sceneV: String?
+        get() = sp.getString("scene_v", null)
+        set(v) { sp.edit().putString("scene_v", v).apply() }
+    var scenes: String?
+        get() = sp.getString("scenes", null)
+        set(v) { sp.edit().putString("scenes", v).apply() }
+
+    /**
+     * 这台手机自己的免打扰（不报给后台）：时段内的通知照显示、静音不弹；
+     * dndCritical = 严重的照响（默认照响），dndDecide = 等你决定的照响（默认不响）。时间是一天里的分钟数，可以跨午夜（22:00–08:00）
+     */
+    var dndOn: Boolean
+        get() = sp.getBoolean("dnd_on", false)
+        set(v) { sp.edit().putBoolean("dnd_on", v).apply() }
+    var dndFrom: Int
+        get() = sp.getInt("dnd_from", 22 * 60)
+        set(v) { sp.edit().putInt("dnd_from", v.coerceIn(0, 1439)).apply() }
+    var dndTo: Int
+        get() = sp.getInt("dnd_to", 8 * 60)
+        set(v) { sp.edit().putInt("dnd_to", v.coerceIn(0, 1439)).apply() }
+    var dndCritical: Boolean
+        get() = sp.getBoolean("dnd_critical", true)
+        set(v) { sp.edit().putBoolean("dnd_critical", v).apply() }
+    var dndDecide: Boolean
+        get() = sp.getBoolean("dnd_decide", false)
+        set(v) { sp.edit().putBoolean("dnd_decide", v).apply() }
+
+    /** 现在在不在手机自己的免打扰时段里 */
+    fun inDnd(now: java.util.Calendar = java.util.Calendar.getInstance()): Boolean {
+        if (!dndOn) return false
+        val m = now.get(java.util.Calendar.HOUR_OF_DAY) * 60 + now.get(java.util.Calendar.MINUTE)
+        val a = dndFrom
+        val b = dndTo
+        return if (a == b) true else if (a < b) m in a until b else m >= a || m < b
+    }
+
     /** 指纹解锁 App；离开多少秒后回来要解锁（0 = 每次，15 秒内回来不算） */
     var lockOn: Boolean
         get() = sp.getBoolean("lock_on", false)
@@ -98,6 +135,7 @@ class Store(ctx: Context) {
         deviceToken = null
         sessionToken = null
         pushLast = -1
+        sceneV = null // 重新登录（可能换了一套 Opero）：场景渠道重新拉
     }
 }
 

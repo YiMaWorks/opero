@@ -43,7 +43,7 @@
 | `haptic()` | 轻震（长按、按住说话） |
 | `relogin()` | 网页登录过期（接口 401）：外壳用设备令牌重新要票再打开 |
 | `unpair()` | 退出登录：断开这台手机，回到原生登录页 |
-| `getShell()` / `setShell(json)` | 「这台手机」的设置：`lockOn`、`lockAfter`（秒，0 = 每次）、`pushEnabled`、`insistent`；网页设置页在 App 里多一组「这台手机」 |
+| `getShell()` / `setShell(json)` | 「这台手机」的设置：`lockOn`、`lockAfter`（秒，0 = 每次）、`pushEnabled`、`insistent`；安卓 0.7.0 起加手机自己的免打扰：`dndOn`、`dndFrom` / `dndTo`（`"22:00"`，可以跨午夜）、`dndCritical`（严重照响，默认开）、`dndDecide`（等你决定照响，默认关）。网页设置页在 App 里多一组「这台手机」 |
 | `open(route)`（可选） | 嵌入页（`?embed=1`）里点到别的页面：App 开原生页或再开一个嵌入页；`chat;emp=<员工>` = 打开聊天。外壳没有它，网页就在自己里面跳 |
 | `close()`（可选） | 嵌入页最外层点了关闭：App 退回上一层。外壳没有它，网页不显示关闭按钮 |
 

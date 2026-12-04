@@ -4,6 +4,7 @@ import { all, db, get, put, uid } from './db.ts'
 import { emit } from './bus.ts'
 import { audit, empSays, patchMsg } from './chat.ts'
 import * as runner from './runner.ts'
+import { notifySafe } from './notifyhub.ts'
 import type { Card, Employee, Issue, Message, Server, Workspace } from './types.ts'
 
 const save = (i: Issue) => { put('issues', i); emit({ t: 'put', coll: 'issues', item: i }); return i }
@@ -40,6 +41,29 @@ export function report(emp: Employee, a: { title?: string; key?: string; severit
   return { issue, isNew: true }
 }
 
+/** 项目日志扫描扫到的（logwatch.ts）：同一个 key 合并计数；不发卡片（扫描那边自己交给员工、按等级提醒主人）。
+ *  reopened：修好了 / 忽略到期后又出现 */
+export function recordLog(a: { key: string; title: string; severity: Issue['severity']; server?: string; workspace: string; log: string; sample: string; count: number }): { issue: Issue; isNew: boolean; reopened: boolean } {
+  const now = Date.now()
+  const old = all<Issue>('issues').find((i) => i.key === a.key)
+  if (old) {
+    const ignored = old.status === 'ignored' && (old.ignoreUntil ?? 0) > now
+    const reopened = old.status === 'fixed' || (old.status === 'ignored' && !ignored)
+    const sev = (['low', 'mid', 'high'] as const).indexOf(a.severity) > (['low', 'mid', 'high'] as const).indexOf(old.severity) ? a.severity : old.severity
+    const issue = save({ ...old, count: old.count + a.count, last: now, severity: sev, sample: a.sample || old.sample, ...(reopened ? { status: 'new', note: old.status === 'fixed' ? '修过以后又出现了' : old.note, ignoreUntil: undefined } : {}) })
+    return { issue, isNew: false, reopened }
+  }
+  const issue = save({ id: uid('is'), title: a.title.slice(0, 120), key: a.key, severity: a.severity, status: 'new', count: a.count, first: now, last: now, server: a.server, workspace: a.workspace, log: a.log, sample: a.sample.slice(0, 4000), reporter: 'logwatch' })
+  audit({ via: '日志扫描', action: 'issue.new', target: issue.title, level: '读', result: '成功', how: SEV_ZH[issue.severity] })
+  return { issue, isNew: true, reopened: false }
+}
+
+/** 交给员工了（日志扫描一次交几个，合成一条消息发） */
+export function markFixing(id: string, fixer: string) {
+  const i = get<Issue>('issues', id)
+  if (i) save({ ...i, status: 'fixing', fixer })
+}
+
 /** 严重问题：发卡片让主人决定 */
 function ask(emp: Employee, i: Issue) {
   const card: Card = {
@@ -47,7 +71,7 @@ function ask(emp: Employee, i: Issue) {
     data: { title: i.title, tag: i.note ?? '新问题', issueId: i.id, rows: [['次数', String(i.count)], ['在哪', place(i)], ...(i.cause ? [['可能原因', i.cause]] : [])], sample: i.sample.slice(0, 600) },
     actions: [{ id: 'fix', label: '修复', style: 'primary' }, { id: 'known', label: '已知', style: 'default' }, { id: 'ignore', label: '忽略 7 天', style: 'ghost' }],
   }
-  empSays(emp.id, { kind: 'card', card }, `新问题：${i.title}`, true)
+  empSays(emp.id, { kind: 'card', card }, `新问题：${i.title}`, true, { type: i.note === '修过以后又出现了' ? 'issue.reopen' : 'issue.new', level: 'critical', key: `issue:${i.id}` })
 }
 
 const place = (i: Issue) => [i.server && get<Server>('servers', i.server)?.name, i.workspace && get<Workspace>('workspaces', i.workspace)?.name].filter(Boolean).join(' · ') || '—'
@@ -84,6 +108,8 @@ export function act(id: string, action: string, o: { by: string; fixer?: string;
   audit({ via: o.by, action: `issue.${action}`, target: i.title, level: '写', result: '成功', how: o.by === '主人' ? '本人' : '员工' })
   // 在问题清单页 / 员工那边处理了：聊天里这个问题还开着的卡片一起收起（红点跟着消）
   if (action !== 'reopen') closeCards(i.id, `${o.by === '主人' ? '你' : o.by}${ACT_ZH[action] ?? '处理了'}`)
+  // 有人管了（修 / 已知 / 忽略 / 修好）：这件事的追着响停下；修好了算恢复，下次再出现马上提醒
+  if (action !== 'reopen') notifySafe({ type: 'issue.new', key: `issue:${i.id}`, title: i.title, silent: true })
   return save(next)
 }
 const ACT_ZH: Record<string, string> = { fix: '交给员工去修了', known: '标成已知', ignore: '忽略 7 天', fixed: '标成已修好' }

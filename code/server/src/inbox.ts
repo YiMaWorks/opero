@@ -6,7 +6,8 @@
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import { all, db, get, kvGet, put, uid } from './db.ts'
-import { emit, push } from './bus.ts'
+import { emit } from './bus.ts'
+import { notifySafe } from './notifyhub.ts'
 import { getSecret } from './vault.ts'
 import * as runner from './runner.ts'
 import type { Credential } from './types.ts'
@@ -91,7 +92,7 @@ function add(i: InboxItem, quiet: boolean) {
   if (r) { i.cat = r; i.by = 'rule' }
   else if (i.kind === 'slack' && i.mention) { i.cat = 'need'; i.by = 'rule' } // 私聊和 @我 的一定要看
   saveItem(i)
-  if (!quiet && i.cat === 'need') push({ kind: 'info', title: `${i.from}：${i.subject.slice(0, 40)}`, body: i.snippet.slice(0, 120), route: 'inbox' })
+  if (!quiet && i.cat === 'need') notifySafe({ type: 'inbox.need', key: `inbox:${i.id}`, title: `${i.from}：${i.subject.slice(0, 40)}`, body: i.snippet.slice(0, 120), route: 'inbox' })
 }
 
 // ---------- 邮箱（IMAP） ----------
@@ -249,7 +250,7 @@ async function classify() {
     const cat = ['need', 'fyi', 'skip'].includes(r?.cat) ? r.cat : undefined
     const next: InboxItem = cat ? { ...i, cat, by: 'ai', summary: String(r.summary ?? '').slice(0, 120), important: !!r.important } : { ...i, tries: (i.tries ?? 0) + 1 }
     saveItem(next)
-    if (cat === 'need' && (r.important || i.kind === 'email')) push({ kind: 'info', title: `${i.from}：${String(r.summary ?? i.subject).slice(0, 60)}`, body: i.subject.slice(0, 80), route: 'inbox' })
+    if (cat === 'need' && (r.important || i.kind === 'email')) notifySafe({ type: 'inbox.need', key: `inbox:${i.id}`, title: `${i.from}：${String(r.summary ?? i.subject).slice(0, 60)}`, body: i.subject.slice(0, 80), route: 'inbox' })
   }
 }
 

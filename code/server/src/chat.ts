@@ -1,7 +1,8 @@
 // 会话、消息、操作记录、用量：写库 + 推给网页。
 import { all, db, get, put, uid } from './db.ts'
 import { owner } from './auth.ts'
-import { emit, push } from './bus.ts'
+import { emit } from './bus.ts'
+import { notifySafe } from './notifyhub.ts'
 import type { Employee, Message, Session } from './types.ts'
 
 export const hhmm = (ts = Date.now()) => new Date(ts).toTimeString().slice(0, 5)
@@ -91,8 +92,9 @@ export function listMessages(sid: string, limit = 200): Message[] {
   return rows.reverse().map((r) => JSON.parse(r.data))
 }
 
-/** 员工说了话：存消息、更新会话预览和未读；按员工的提醒设置决定推不推到手机 */
-export function empSays(empId: string, m: Omit<Message, 'id' | 'at' | 'from'>, preview: string, decide = false) {
+/** 员工说了话：存消息、更新会话预览和未读；按员工的提醒设置决定提不提醒（通知中心）。
+ *  note：换消息类型 / 等级 / key（比如线上问题的卡片按问题的等级走） */
+export function empSays(empId: string, m: Omit<Message, 'id' | 'at' | 'from'>, preview: string, decide = false, note?: { type: string; level?: string; key?: string }) {
   const s = sessionFor(empId)
   // 要你决定的卡片打上 needYou：红点和聊天顶上的提示条都按它算（syncWaiting）
   if (decide && m.card) m = { ...m, card: { ...m.card, data: { ...m.card.data, needYou: true } } }
@@ -100,7 +102,12 @@ export function empSays(empId: string, m: Omit<Message, 'id' | 'at' | 'from'>, p
   patchSession(s.id, { last: preview.slice(0, 80), unread: (get<Session>('sessions', s.id)?.unread ?? 0) + 1, ...(decide ? { waiting: '要你决定' } : {}) })
   const emp = get<Employee>('employees', empId)
   const notify = emp?.notify ?? 'decide'
-  if (notify !== 'none' && (decide || notify === 'all')) push({ kind: decide ? 'decide' : 'info', title: emp?.name ?? '员工', body: preview.slice(0, 120), route: `chat/${s.id}` })
+  if (notify !== 'none' && (decide || notify === 'all')) {
+    notifySafe({
+      type: note?.type ?? (decide ? 'emp.decide' : 'emp.reply'), level: note?.level, key: note?.key ?? `msg:${msg.id}`, title: emp?.name ?? '员工', body: preview.slice(0, 120), route: `chat/${s.id}`, project: emp?.workspace || undefined,
+      ...(decide && m.card ? { msg: msg.id, actions: m.card.actions.map((x) => ({ id: x.id, label: x.label, style: x.style })) } : {}),
+    })
+  }
   return msg
 }
 

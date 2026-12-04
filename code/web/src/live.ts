@@ -112,6 +112,9 @@ const COLLS: Coll[] = ['inChannels', 'notifiers', 'employees', 'sessions', 'serv
 /** 后台的集合名 → 本地 store 的字段（问题清单在 store 里叫 liveIssues，issues 是试用版的） */
 const collOf = (c: string) => (c === 'issues' ? 'liveIssues' : c === 'releases' ? 'liveReleases' : c === 'channels' ? 'inChannels' : c) as Coll
 
+/** 页面自己听的实时事件（不进 store 的）：notify · notifyEvent · logwatch（项目日志扫了一轮） */
+export const liveEvents = new EventTarget()
+
 function apply(ev: any) {
   switch (ev.t) {
     case 'put': {
@@ -150,6 +153,8 @@ function apply(ev: any) {
     case 'me': set((s) => ({ me: { ...s.me, ...ev.me } })); return
     case 'usage': set({ usage: ev.usage }); return
     case 'toast': toast(ev.text); return
+    // 通知中心改了设置 / 新的一条记录：通知页自己听（不放进 store）
+    case 'notify': case 'notifyEvent': case 'logwatch': liveEvents.dispatchEvent(new CustomEvent(ev.t, { detail: ev })); return
     case 'inbox': set((s) => { const i = s.inbox.findIndex((x) => x.id === ev.item.id); return { inbox: i >= 0 ? s.inbox.map((x, j) => (j === i ? ev.item : x)) : [ev.item, ...s.inbox].slice(0, 500) } }); return
   }
 }

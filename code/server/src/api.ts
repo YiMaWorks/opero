@@ -5,7 +5,9 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { cfg, ROOT } from './config.ts'
 import { all, db, del, get, kvGet, kvSet, put, uid } from './db.ts'
-import { addClient, emit, push, waitPush } from './bus.ts'
+import { addClient, emit, markGot, waitPush } from './bus.ts'
+import * as hub from './notifyhub.ts'
+import { notifySafe } from './notifyhub.ts'
 import { bad, baseUrl, HttpError, isHttps, route, saveBody, type Ctx } from './http.ts'
 import * as auth from './auth.ts'
 import { addMsg, audit, delMsg, getMsg, historyOf, listAudit, listMessages, patchMsg, patchSession, rotateSession, sessionFor, syncWaiting, system, usage, usageDetail } from './chat.ts'
@@ -42,9 +44,10 @@ import * as hosts from './hosts.ts'
 import * as queue from './queue.ts'
 import * as keys from './keys.ts'
 import { delSecret, getSecret, hasSecret, setSecret } from './vault.ts'
-import type { Card, Credential, DataSource, Deploy, Device, Employee, Issue, KbDoc, Message, Release, SavedQuery, LogSource, Server, ServerDir, Session, Trigger, Workspace } from './types.ts'
+import type { Card, Credential, DataSource, Deploy, Device, Employee, Issue, KbDoc, LogRule, LogWatch, Message, ProjectLog, Release, SavedQuery, LogSource, Server, ServerDir, Session, Trigger, Workspace } from './types.ts'
 import * as memory from './memory.ts'
 import * as issues from './issues.ts'
+import * as logwatch from './logwatch.ts'
 import { cleanPolicy } from './policy.ts'
 import { deployProtected, envOf, isProtected } from './env.ts'
 import { certType } from './signing.ts'
@@ -196,7 +199,7 @@ route('POST', '/api/auth/mfa', (c) => {
   setCookie(c, token)
   auth.markVerified(token)
   audit({ via: '—', action: 'login', target: c.ip, level: '读', result: '成功', how: how === 'recovery' ? `密码 + 恢复码（还剩 ${mfa.mfa().recovery.length} 个）` : '密码 + 两步验证' })
-  if (how === 'recovery') push({ kind: 'info', title: '用了一个恢复码登录', body: `还剩 ${mfa.mfa().recovery.length} 个，不是你的话马上改密码` })
+  if (how === 'recovery') notifySafe({ type: 'security.recovery', key: `recovery:${Date.now()}`, title: '用了一个恢复码登录', body: `还剩 ${mfa.mfa().recovery.length} 个，不是你的话马上改密码` })
   return { ok: true }
 }, { auth: 'none' })
 
@@ -306,7 +309,7 @@ const hostParam = (v: unknown) => {
   if (!agents.isAgent(sv)) throw bad('这台服务器没装 Agent')
   return h
 }
-const EXEC_KINDS: runner.ExecKind[] = ['claude', 'codex', 'qwen', 'codebuddy']
+const EXEC_KINDS = runner.EXEC_KINDS
 async function executors(host = hosts.LOCAL) {
   const vers = await Promise.all(EXEC_KINDS.map((k) => hosts.runAiOn(host, hosts.execBin(k, host), ['--version'], { timeoutMs: 15_000 })))
   const ver = (i: number) => (vers[i].code === 0 ? vers[i].out.split('\n').filter(Boolean).pop() ?? '' : null)
@@ -315,17 +318,20 @@ async function executors(host = hosts.LOCAL) {
   const as = (cmd: string) => `${cfg.aiUser ? `sudo -u ${cfg.aiUser} -H bash -lc ` : 'bash -lc '}'${cmd}'`
   return {
     host, aiUser: remote ? 'opero-ai' : cfg.aiUser, isolated: remote || !!cfg.aiUser,
-    claude: ver(0), codex: ver(1), qwen: ver(2), codebuddy: ver(3),
+    claude: ver(0), codex: ver(1), qwen: ver(2), codebuddy: ver(3), kimi: ver(4), qoder: ver(5), minimax: ver(6),
     claudeKey: !!(c.claudeCred && hasSecret(c.claudeCred)),
-    claudeAccounts: accountList('claude'), codexAccounts: accountList('codex'), qwenAccounts: accountList('qwen'), codebuddyAccounts: accountList('codebuddy'),
+    claudeAccounts: accountList('claude'), codexAccounts: accountList('codex'), qwenAccounts: accountList('qwen'), codebuddyAccounts: accountList('codebuddy'), kimiAccounts: accountList('kimi'), qoderAccounts: accountList('qoder'), minimaxAccounts: accountList('minimax'),
     claudeBaseUrl: c.claudeBaseUrl ?? '', claudeEgress: c.claudeEgress ?? '', codexEgress: c.codexEgress ?? '',
     codexKey: runner.codexAccounts().length > 0, codexBaseUrl: c.codexBaseUrl ?? '',
-    qwenBase: runner.QWEN_BASE, qwenModel: runner.QWEN_MODEL,
+    qwenBase: runner.QWEN_BASE, qwenModel: runner.QWEN_MODEL, kimiBase: runner.KIMI_BASE, kimiModel: runner.KIMI_MODEL,
     install: {
       claude: as('curl -fsSL https://claude.ai/install.sh | bash'),
       codex: as('npm install -g @openai/codex --prefix ~/.local'),
       qwen: as('npm install -g @qwen-code/qwen-code --prefix ~/.local'),
       codebuddy: as('npm install -g @tencent-ai/codebuddy-code --prefix ~/.local'),
+      kimi: as('npm install -g @moonshot-ai/kimi-code --prefix ~/.local'),
+      qoder: as('npm install -g @qodercn-ai/qoderclicn --prefix ~/.local'),
+      minimax: as('npm install -g @minimax-ai/code --prefix ~/.local'),
       login: as('claude setup-token'),
     },
   }
@@ -379,7 +385,7 @@ function saveAccounts(kind: runner.ExecKind, list: string[], def?: string) {
   else if (kind === 'codex') kvSet('ai', { ...conf, codexAccounts: list, codexCred: d })
   else kvSet('ai', { ...conf, accounts: { ...(conf.accounts ?? {}), [kind]: list }, defaults: { ...(conf.defaults ?? {}), [kind]: d } })
 }
-const ACCT_NAME: Record<runner.ExecKind, string> = { claude: 'Claude 的 API Key', codex: 'Codex 的 OpenAI API Key', qwen: 'Qwen Code 的百炼 API Key', codebuddy: 'CodeBuddy 的 API Key' }
+const ACCT_NAME: Record<runner.ExecKind, string> = { claude: 'Claude 的 API Key', codex: 'Codex 的 OpenAI API Key', qwen: 'Qwen Code 的百炼 API Key', codebuddy: 'CodeBuddy 的 API Key', kimi: 'Kimi Code 的 API Key', qoder: 'Qoder 的个人访问令牌', minimax: 'MiniMax 的 API Key' }
 /** 加一个账号（贴进来的 API Key / 订阅令牌，或凭证里已经存的）：都是新加，原来的不动；还没有默认的就设成默认。
  *  baseUrl：这个账号的接口地址；region：CodeBuddy 国内站 cn（默认）/ 国际站 intl；model：Qwen Code 默认用的模型 */
 function addAiAccount(kind: runner.ExecKind, o: { value?: string; credId?: string; name?: string; baseUrl?: string; region?: string; model?: string; makeDefault?: boolean }): string {
@@ -520,7 +526,11 @@ route('POST', '/api/ai/test', async (c) => {
     ? await hosts.runAiOn(host, ...runner.codexCmd(bin, ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '-'], env), { env, input: ask, timeoutMs: 120_000 })
     : kind === 'qwen'
       ? await hosts.runAiOn(host, bin, ['--auth-type', 'openai', '-o', 'text', '-m', env.OPENAI_MODEL ?? runner.QWEN_MODEL, '--max-session-turns', '1', '-p', ask], { env, timeoutMs: 120_000 })
-      : await hosts.runAiOn(host, bin, ['-p', '--max-turns', '1', '--output-format', 'text'], { env, input: ask, timeoutMs: 120_000 })
+      : kind === 'kimi' || kind === 'minimax'
+        // 试一下也用员工的那套包装（配置目录放在「试一下」自己的名下）
+        ? await hosts.runAiOn(host, ...runner.prepCmd(kind, bin, kind === 'kimi' ? ['-p', ask, '--output-format', 'text'] : ['exec', '--output-format', 'text', '--permission', 'off', '--max-steps', '1', ask]),
+          { env: { ...env, OPERO_EMP_ID: '_test', OPERO_PREP_MCP: '{"mcpServers":{}}', OPERO_PREP_SYS: '', ...(env.OPERO_PREP_KEY ? { OPERO_PREP_KEY_JSON: JSON.stringify(env.OPERO_PREP_KEY) } : {}) }, timeoutMs: 120_000 })
+        : await hosts.runAiOn(host, bin, ['-p', '--max-turns', '1', '--output-format', 'text'], { env, input: ask, timeoutMs: 120_000 })
   if (kind === 'codex') void runner.syncCodexAuth(host, cred).catch(() => {})
   const out = secrets.reduce((o, k) => o.split(k).join('••••'), r.out)
   return { ok: r.code === 0 && /OK/.test(out), ms: r.ms, out: out.slice(-600) }
@@ -921,6 +931,7 @@ route('POST', '/api/messages/:id/action', async (c) => {
   const verified = !!c.sess && Date.now() - c.sess.verified < auth.VERIFY_MS
   if (act.style === 'danger') needVerify(c)
   const s = get<Session>('sessions', found.sid)
+  hub.stopAlarms(`msg:${c.params.id}`, '你处理了这张卡片')
   const answer = c.body?.answer !== undefined ? String(c.body.answer) : undefined
   let result: string
   if (act.id === 'later') {
@@ -1440,6 +1451,70 @@ route('POST', '/api/workspaces/:id/refresh', async (c) => {
   void ensureBuild(next)
   return next
 })
+// ---------- 项目日志（项目 → 日志：扫哪些、交给谁；logwatch.ts） ----------
+route('GET', '/api/workspaces/:id/logwatch', (c) => {
+  const w = get<Workspace>('workspaces', c.params.id)
+  if (!w) throw new HttpError(404, '没有这个项目')
+  const lw = logwatch.watchOf(w)
+  return {
+    watch: lw,
+    states: Object.fromEntries(lw.logs.map((l) => [l.id, logwatch.stateOf(l.id) ?? null])),
+    // 谁在读：agent / local 实时，poll 每分钟
+    modes: Object.fromEntries(lw.logs.map((l) => { const sv = get<Server>('servers', l.server); return [l.id, sv ? logwatch.modeOf(sv) : 'poll'] })),
+    // 从发布目标知道的（部署目录、重启的服务）：只是提示，点了才加
+    suggest: logwatch.suggest(w),
+    issues: all<Issue>('issues').filter((i) => i.workspace === w.id && i.reporter === 'logwatch').sort((a, b) => b.last - a.last).slice(0, 30),
+  }
+})
+route('PUT', '/api/workspaces/:id/logwatch', (c) => {
+  const w = get<Workspace>('workspaces', c.params.id)
+  if (!w) throw new HttpError(404, '没有这个项目')
+  const b = c.body ?? {}
+  const cur = logwatch.watchOf(w)
+  const next: LogWatch = { ...cur }
+  if (typeof b.on === 'boolean') next.on = b.on
+  if (typeof b.levelRule === 'boolean') next.levelRule = b.levelRule
+  if (b.employee !== undefined) {
+    if (b.employee && !get<Employee>('employees', String(b.employee))) throw bad('没有这个员工')
+    next.employee = b.employee ? String(b.employee) : undefined
+  }
+  if (Array.isArray(b.logs)) {
+    next.logs = b.logs.slice(0, 50).map((l: any) => {
+      const x: ProjectLog = { id: String(l.id || uid('lg')), server: String(l.server ?? ''), kind: l.kind, path: String(l.path ?? '').trim(), env: l.env === '测试' ? '测试' : '生产', ...(l.note ? { note: String(l.note).slice(0, 80) } : {}) }
+      const err = logwatch.checkLog(x)
+      if (err) throw bad(err)
+      return x
+    })
+  }
+  if (Array.isArray(b.rules)) {
+    next.rules = b.rules.slice(0, 50).map((r: any) => {
+      const m = String(r.match ?? '').trim()
+      if (!m) throw bad('规则要写关键词（或 /正则/）')
+      if (/^\/.+\/[a-z]*$/.test(m)) { try { new RegExp(m.slice(1, m.lastIndexOf('/'))) } catch { throw bad(`正则写错了：${m}`) } }
+      return { id: String(r.id || uid('lr')), name: String(r.name || m).slice(0, 60), match: m.slice(0, 300), level: (['critical', 'high', 'normal'] as const).includes(r.level) ? r.level : 'high', ...(r.exclude ? { exclude: String(r.exclude).slice(0, 200) } : {}), on: r.on !== false } satisfies LogRule
+    })
+  }
+  if (Array.isArray(b.ignores)) next.ignores = [...new Set(b.ignores.map((x: unknown) => String(x).trim().slice(0, 200)).filter(Boolean))].slice(0, 100) as string[]
+  // 扫到的问题上点「不管」：记下去掉编号后的那一行（以后编号变了也不算），这个问题标成已知
+  if (b.ignoreIssue) {
+    const i = get<Issue>('issues', String(b.ignoreIssue))
+    if (!i || i.workspace !== w.id) throw bad('没有这个问题')
+    next.ignores = [...new Set([...next.ignores, logwatch.normalize(i.title)])].slice(0, 100)
+    if (i.status !== 'known') issues.act(i.id, 'known', { by: '主人', note: '日志里以后不管这个' })
+  }
+  if (next.on && !next.employee) throw bad('先选一个负责的员工：扫到的问题交给它')
+  const saved = { ...get<Workspace>('workspaces', w.id)!, logWatch: next }
+  put('workspaces', saved)
+  emit({ t: 'put', coll: 'workspaces', item: saved })
+  audit({ via: '—', action: 'workspace.logwatch', target: w.name, level: '写', result: '成功', how: '本人' })
+  logwatch.syncTails() // 实时读的那边马上换配置
+  return { watch: next }
+})
+route('POST', '/api/workspaces/:id/logwatch/scan', async (c) => {
+  const w = get<Workspace>('workspaces', c.params.id)
+  if (!w) throw new HttpError(404, '没有这个项目')
+  return logwatch.scanProject(w)
+})
 route('PUT', '/api/workspaces/:id', (c) => {
   const w = get<Workspace>('workspaces', c.params.id)
   if (!w) throw new HttpError(404, '没有')
@@ -1766,28 +1841,57 @@ route('POST', '/api/notifiers', async (c) => {
       if (last?.chat?.id) b.chatId = String(last.chat.id)
     } catch { /* 连不上 Telegram：下面报要填 */ }
   }
-  const events = (Array.isArray(b.events) ? b.events : ['decide', 'error']).filter((x: string) => ['decide', 'error', 'all'].includes(x))
+  hub.config() // 老的「每个渠道发哪些」先换成等级设置，再加新渠道
   const n: notify.Notifier = {
-    id: uid('nt'), kind: b.kind, name: String(b.name ?? b.kind).slice(0, 40), events: events.length ? events : ['decide', 'error'], enabled: true, cred: String(b.cred),
+    id: uid('nt'), kind: b.kind, name: String(b.name ?? b.kind).slice(0, 40), enabled: true, cred: String(b.cred), projects: projectIds(b.projects),
     chatId: b.chatId ? String(b.chatId) : undefined, smtpHost: b.smtpHost ? String(b.smtpHost) : undefined, smtpPort: Number(b.smtpPort) || undefined, smtpUser: b.smtpUser ? String(b.smtpUser) : undefined, to: b.to ? String(b.to) : undefined,
   }
   if (n.kind === 'telegram' && !n.chatId) throw bad('没找到 chat_id：先在 Telegram 里给你的机器人发一句话（群里用就把机器人拉进群、在群里发一句），再点「加上」')
   if (n.kind === 'email' && (!n.smtpHost || !n.to)) throw bad('邮件要填 SMTP 服务器和收件人')
   audit({ via: '—', action: 'notifier.add', target: `${n.kind} · ${n.name}`, level: '写', result: '成功', how: '本人' })
   put('notifiers', n)
+  hub.channelAdded(n.id)
   emit({ t: 'put', coll: 'notifiers', item: notify.pub(n) })
   return notify.pub(n)
 })
+const projectIds = (x: unknown): string[] | undefined => (Array.isArray(x) ? x.map(String).filter((id) => get<Workspace>('workspaces', id)) : undefined)
 route('PUT', '/api/notifiers/:id', (c) => {
   const n = get<notify.Notifier>('notifiers', c.params.id)
   if (!n) throw new HttpError(404, '没有这个渠道')
   const b = c.body ?? {}
-  const next = { ...n, ...(typeof b.enabled === 'boolean' ? { enabled: b.enabled } : {}), ...(Array.isArray(b.events) ? { events: b.events.filter((x: string) => ['decide', 'error', 'all'].includes(x)) } : {}) }
+  const next = { ...n, ...(typeof b.enabled === 'boolean' ? { enabled: b.enabled } : {}), ...(Array.isArray(b.projects) ? { projects: projectIds(b.projects) } : {}), ...(typeof b.name === 'string' && b.name.trim() ? { name: b.name.trim().slice(0, 40) } : {}) }
   put('notifiers', next)
   emit({ t: 'put', coll: 'notifiers', item: notify.pub(next) })
   return notify.pub(next)
 })
-route('DELETE', '/api/notifiers/:id', (c) => { del1('notifiers', c.params.id); return { ok: true } })
+route('DELETE', '/api/notifiers/:id', (c) => { del1('notifiers', c.params.id); hub.channelRemoved(c.params.id); return { ok: true } })
+
+// ---------- 通知中心（应用 → 通知；说明见 docs/通知.md） ----------
+route('GET', '/api/notify', () => hub.overview())
+route('PUT', '/api/notify', (c) => {
+  const b = c.body ?? {}
+  const cur = hub.config()
+  hub.saveConfig({ ways: b.ways, repeatMin: b.repeatMin, quiet: b.quiet, alarm: b.alarm, fallback: b.fallback, scenes: b.scenes })
+  audit({ via: '—', action: 'notify.config', target: Object.keys(b).join('、'), level: '写', result: '成功', how: b.alarm && cur.alarm.on && !b.alarm.on ? '本人 · 关了严重的追着响' : '本人' })
+  return hub.overview()
+})
+route('PUT', '/api/notify/types/:code', (c) => {
+  try { hub.setType(decodeURIComponent(c.params.code), c.body ?? {}) } catch (e) { throw bad((e as Error).message) }
+  return hub.overview()
+})
+route('GET', '/api/notify/events', (c) => {
+  const q = c.url.searchParams
+  return hub.listEvents({ status: q.get('status') ?? undefined, type: q.get('type') ?? undefined, q: q.get('q') ?? undefined, before: Number(q.get('before')) || undefined, limit: Number(q.get('limit')) || undefined })
+})
+route('POST', '/api/notify/alarms/:id/stop', (c) => {
+  if (!hub.ackAlarm(Number(c.params.id), '你在网页上停了')) throw new HttpError(404, '没有这个')
+  return hub.overview()
+})
+route('POST', '/api/notify/test', (c) => {
+  const level = hub.levelOf(c.body?.level) ?? 'normal'
+  const ev = hub.notify({ type: 'notify.test', level, key: `test:${Date.now()}`, title: `测试提醒（${hub.LEVEL_ZH[level]}）`, body: '这是一条测试：收到说明这个等级的提醒能送到。', force: true })
+  return ev
+})
 route('POST', '/api/notifiers/:id/test', async (c) => { try { await notify.test(c.params.id); return { ok: true } } catch (e) { throw bad((e as Error).message) } })
 
 // ---------- 用量明细 ----------
@@ -1860,7 +1964,7 @@ route('POST', '/api/app/login/mfa', (c) => {
   try { passed = mfa.useTicket(String(b.ticket ?? ''), !!how) } catch (e) { throw new HttpError(401, (e as Error).message, 'LOGIN') }
   if (!passed) { auth.noteFail(c.ip); throw new HttpError(401, '码不对', 'MFA') }
   audit({ via: '—', action: 'login', target: c.ip, level: '读', result: '成功', how: `App（${String(b.platform ?? '')}）：${how === 'recovery' ? '密码 + 恢复码' : '密码 + 两步验证'}` })
-  if (how === 'recovery') push({ kind: 'info', title: '用了一个恢复码登录', body: `还剩 ${mfa.mfa().recovery.length} 个，不是你的话马上改密码` })
+  if (how === 'recovery') notifySafe({ type: 'security.recovery', key: `recovery:${Date.now()}`, title: '用了一个恢复码登录', body: `还剩 ${mfa.mfa().recovery.length} 个，不是你的话马上改密码` })
   return appLoggedIn(b, '账号密码 + 两步验证', true)
 }, { auth: 'none' })
 /** App 打开网页的票（一分钟有效）：route 是网页的一段（employee;id=e1）；embed = 只显示这一页（原生 App 里嵌的页面），见 docs/api/README.md「嵌网页」 */
@@ -1908,8 +2012,12 @@ route('DELETE', '/api/app/devices/:id', (c) => {
 route('GET', '/api/app/push', async (c) => {
   const d = get<Device>('devices', c.device!.id)
   if (!d || String(c.url.searchParams.get('device') ?? d.id) !== d.id) throw new HttpError(404, '没有这台手机', 'DEVICE_NOT_FOUND')
-  return waitPush(Number(c.url.searchParams.get('after') ?? -1), Number(c.url.searchParams.get('wait') ?? 0))
+  const r = await waitPush(Number(c.url.searchParams.get('after') ?? -1), Number(c.url.searchParams.get('wait') ?? 0))
+  markGot(r.items.map((x) => x.id))
+  // sceneV：场景设置的版本，和手机上存的不一样就 GET /api/app/notify-scenes 重新建通知渠道
+  return { ...r, sceneV: hub.config().sceneV }
 }, { auth: 'device' })
+route('GET', '/api/app/notify-scenes', () => hub.scenes(), { auth: 'device' })
 route('POST', '/api/app/verified', (c) => { auth.markDeviceVerified(c.device!.id); return { ok: true } }, { auth: 'device' })
 // App 自动更新（自己打包的 App 带着包名、编译号来问）：在所有项目的安装包里找同一个包名的格子；
 // 这台跟哪一格：它装的编译号正好是哪一格现在的包就是哪一格（两格一样算正式），对不上的沿用上次记的，第一次默认正式、没有正式就测试。
@@ -1939,7 +2047,12 @@ route('GET', '/api/app/update/file', (c) => {
   c.url.searchParams.set('dl', '1')
   sendFileOut(c, packages.fileOf(x), x.file)
 }, { auth: 'device' })
-route('POST', '/api/app/alarms/:id/ack', () => ({ ok: true }), { auth: 'device' })
+// 严重提醒上的「我知道了」（通知按钮直接调）：同一件事所有手机都停、收掉
+route('POST', '/api/app/alarms/:id/ack', (c) => {
+  const d = get<Device>('devices', c.device!.id)
+  hub.ackAlarm(Number(c.params.id), `${d?.name ?? '手机'}上点了「我知道了」`)
+  return { ok: true }
+}, { auth: 'device' })
 route('GET', '/api/app/list', () => all<Device>('devices').map(({ tokenHash: _t, ...d }) => d))
 route('DELETE', '/api/app/list/:id', (c) => {
   auth.endDeviceSessions(c.params.id)
@@ -2066,6 +2179,8 @@ route('GET', '/api/agent/poll', async (c) => {
   if (sv) { sv.lastSeen = Date.now(); put('servers', sv); if (!sv.online) agents.health(sv, sv) }
   return agents.signedTasks(await agents.poll(c.agent!.serverId))
 }, { auth: 'agent' })
+// Agent 实时读日志扫到的问题、各条日志的状态（logtail.ts → logwatch.ingest；只认配在这台上的日志）
+route('POST', '/api/agent/logs', (c) => { logwatch.ingest(c.agent!.serverId, c.body ?? {}); return { ok: true } }, { auth: 'agent', max: 4 * 1024 * 1024 })
 route('POST', '/api/agent/events', (c) => { agents.events(c.agent!.serverId, c.body?.events ?? []); return { ok: true } }, { auth: 'agent' })
 route('POST', '/api/agent/health', (c) => {
   const sv = get<Server>('servers', c.agent!.serverId)

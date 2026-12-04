@@ -25,6 +25,14 @@ try { db.exec('ALTER TABLE runs ADD COLUMN ws TEXT') } catch { /* 已经有了 *
 // 会话从哪来：web = 浏览器 / App 里嵌的网页（cookie），app = 原生 App（Bearer）。同一台设备两种各清各的，免得互相踢下线
 try { db.exec("ALTER TABLE auth_sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'web'") } catch { /* 已经有了 */ }
 
+// 通知中心（notifyhub.ts）：每次调用一条记录；同一件事（key）上次什么时候发的；严重的追着响
+db.exec(`CREATE TABLE IF NOT EXISTS notify_events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS notify_events_ts ON notify_events (ts);
+CREATE TABLE IF NOT EXISTS notify_keys (key TEXT PRIMARY KEY, sent INTEGER NOT NULL, level TEXT NOT NULL, open INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS notify_alarms (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, key TEXT NOT NULL, active INTEGER NOT NULL, data TEXT NOT NULL);`)
+// 推送有没有被手机取走（推不到就改发用）
+try { db.exec('ALTER TABLE push ADD COLUMN got INTEGER') } catch { /* 已经有了 */ }
+
 export type Coll =
   | 'employees' | 'sessions' | 'servers' | 'credentials' | 'dataSources' | 'savedQueries'
   | 'triggers' | 'kb' | 'workspaces' | 'devices' | 'queue' | 'issues' | 'releases' | 'domains' | 'channels' | 'notifiers' | 'packages'

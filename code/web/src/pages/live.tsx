@@ -15,8 +15,8 @@ import { EgressSection } from '../components/Egress'
 import { FolderGit2, HardDrive, KeyRound, MessageCircle, Trash2 } from 'lucide-react'
 import { ReleaseSection } from './release'
 import { AskBar, Manual } from '../components/AskBar'
-import { approvalLabel, effortLabel, execKind, modelsFor } from '../work'
-import { ExecPicker, ExecutorSetup, execState, type AiInfo } from '../components/ExecutorSetup'
+import { approvalLabel, effortLabel, EXECUTORS, execKind, modelsFor } from '../work'
+import { ExecLogo, ExecPicker, ExecutorSetup, execState, type AiInfo } from '../components/ExecutorSetup'
 import { AppIcon } from '../components/AppIcon'
 import { LangPicker } from '../components/LangPicker'
 import { useLang } from '../i18n'
@@ -24,6 +24,7 @@ import { CUR } from '../mode'
 import { headNav, type PageProps } from './nav'
 import { DirsSection, EmployeeWorkSections, PolicySection } from './live2'
 import { LogViewer } from './live3'
+import { ProjectLogsSection } from './projlogs'
 import { EmployeeCredsSection } from './creds'
 import { getPasskey, passkeySupported, createPasskey, passkeyError, markPkHere } from '../webauthn'
 import { EmpName } from '../components/EmpName'
@@ -328,16 +329,17 @@ export const LIVE_APPS: { page: any; name: string; desc: string; letter: string 
   { page: 'issues', name: '问题清单', desc: '日志巡检记下来的线上问题', letter: '问' },
   { page: 'domains', name: '域名', desc: 'DNS 解析，开给员工改', letter: '域' },
   { page: 'inbox', name: '收件箱', desc: '邮件、Slack 分好类，回复建议只写不发', letter: '收' },
-  { page: 'channels', name: '消息渠道', desc: '收邮件 / Slack；提醒发到 Telegram、企业微信、钉钉、飞书、邮件', letter: '渠' },
+  { page: 'notify', name: '通知', desc: '提醒发到哪：手机、邮件、群机器人；等级、免打扰、追着响', letter: '通' },
+  { page: 'channels', name: '消息渠道', desc: '收邮件 / Slack 进收件箱', letter: '渠' },
   { page: 'triggers', name: '触发器', desc: '定时 / Webhook → 员工', letter: '触' },
   { page: 'knowledge', name: '知识库', desc: '所有员工共用的资料', letter: '知' },
   { page: 'audit', name: '操作记录', desc: '员工做的每件事', letter: '记' },
 ]
 /** 这套 Opero 的配置（不放在「我」里）：应用页下面一组、电脑侧栏「应用」下面一段 */
 export const LIVE_CONFIG: { page: any; name: string; desc: string }[] = [
-  { page: 'executors', name: 'AI 执行器', desc: 'Claude Code、Codex、Qwen Code、CodeBuddy：装、登录，多个账号、默认用哪个' },
+  { page: 'executors', name: 'AI 执行器', desc: 'Claude Code、Codex、Qwen、CodeBuddy、Kimi、Qoder、MiniMax：装、登录，多个账号、默认用哪个' },
   { page: 'usage', name: '用量和成本', desc: '每个员工花了多少、每月预算' },
-  { page: 'system', name: '系统设置', desc: '生产保护、每轮小结、提醒发到哪、开机向导' },
+  { page: 'system', name: '系统设置', desc: '生产保护、每轮小结、开机向导' },
   { page: 'about', name: '关于 Opero', desc: '版本、开源许可' },
 ]
 const SOON_APPS = ['流程', '插件']
@@ -643,10 +645,7 @@ export function LiveServerPage({ params, nav }: PageProps) {
         {work && <PolicySection s={s} />}
         {work && (
           <Section title="AI 执行器（这台）" right={<button className="btn ghost sm" onClick={() => nav.push({ page: 'executors', params: { host: s.id } })}>装 / 登录</button>}>
-            <Row title="Claude Code" right={s.executors?.claude ?? (s.id === 'local' ? '点右上角看' : '没装')} />
-            <Row title="Codex" right={s.executors?.codex ?? (s.id === 'local' ? '点右上角看' : '没装')} />
-            <Row title="Qwen Code" right={s.executors?.qwen ?? (s.id === 'local' ? '点右上角看' : '没装')} />
-            <Row title="CodeBuddy Code" right={s.executors?.codebuddy ?? (s.id === 'local' ? '点右上角看' : '没装')} />
+            {EXECUTORS.map((x) => <Row key={x.kind} icon={<ExecLogo kind={x.kind} size={26} />} title={x.value} right={(s.executors as Record<string, string | null | undefined> | undefined)?.[x.kind] ?? (s.id === 'local' ? '点右上角看' : '没装')} />)}
           </Section>
         )}
         {work && (
@@ -1324,6 +1323,7 @@ export function LiveWorkspacePage({ params, nav }: PageProps) {
             </div>
           ))}
         </Section>
+        <ProjectLogsSection w={w} nav={nav} />
         <Section title="分支" right={<button className="btn ghost sm" onClick={openBranches}>{brOpen ? '收起' : '切换分支'}</button>}>
           <Row title={<span className="mono" data-no-i18n="">{w.branch || '…'}</span>} sub={`当前分支 · ${users.length ? '员工都在这个分支上干活' : ''}`} />
           {brOpen && (

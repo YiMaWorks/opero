@@ -7,7 +7,7 @@ import { Empty, Field, PageHeader, Row, Section, Segmented, Sheet, Tag, Toggle }
 import { Markdown } from '../components/Markdown'
 import { headNav, type PageProps } from './nav'
 
-const NK: Record<Notifier['kind'], { label: string; credHint: string }> = {
+export const NK: Record<Notifier['kind'], { label: string; credHint: string }> = {
   telegram: { label: 'Telegram', credHint: '凭证的值填机器人令牌（找 @BotFather 建机器人拿）' },
   slack: { label: 'Slack', credHint: '凭证的值填 Incoming Webhook 地址' },
   wecom: { label: '企业微信群', credHint: '凭证的值填群机器人的 Webhook 地址' },
@@ -16,7 +16,6 @@ const NK: Record<Notifier['kind'], { label: string; credHint: string }> = {
   email: { label: '邮件', credHint: '凭证的值填 SMTP 密码 / 授权码，用户名填发件邮箱' },
   webhook: { label: 'Webhook', credHint: '凭证的值填你的地址；用户名填签名密钥（可选，X-Opero-Signature = sha256 HMAC）' },
 }
-const EV = [{ value: 'decide', label: '要你决定的' }, { value: 'error', label: '出错的' }, { value: 'all', label: '全部' }] as const
 
 // ======================= 消息渠道 =======================
 export function LiveChannelsPage({ nav }: PageProps) {
@@ -24,11 +23,10 @@ export function LiveChannelsPage({ nav }: PageProps) {
   const nts = useStore((s) => s.notifiers)
   const creds = useStore((s) => s.credentials)
   const [addIn, setAddIn] = useState<null | 'email' | 'slack'>(null)
-  const [addOut, setAddOut] = useState<Notifier['kind'] | null>(null)
   const ago = (t?: number) => (t ? new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '还没收过')
   return (
     <div className="page">
-      <PageHeader title="消息渠道" sub="收消息进收件箱；提醒发到外面（不装 App 也收得到）" {...headNav(nav)} />
+      <PageHeader title="消息渠道" sub="收邮件、Slack 进收件箱；提醒发到哪在「通知」里设" {...headNav(nav)} />
       <div className="page-body">
         <Section title={`收消息 · ${chans.length}`} right={<span className="row-actions"><button className="btn ghost sm" onClick={() => setAddIn('email')}>+ 邮箱</button><button className="btn ghost sm" onClick={() => setAddIn('slack')}>+ Slack</button></span>}>
           {chans.length === 0 && <Empty>还没有：接上邮箱或 Slack，消息助理帮你分「要你看 / 知道就行」，要的话写回复建议（只写，不替你发）</Empty>}
@@ -39,26 +37,12 @@ export function LiveChannelsPage({ nav }: PageProps) {
           ))}
           <Row title="收件箱" chevron onClick={() => nav.push({ page: 'inbox' })} />
         </Section>
-        <Section title={`提醒发到哪 · ${nts.length}`} right={<select className="sm" value="" onChange={(e) => e.target.value && setAddOut(e.target.value as Notifier['kind'])}><option value="">+ 加一个</option>{Object.entries(NK).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</select>}>
-          {nts.length === 0 && <Empty>还没有：要你决定的事、出错（发布失败、员工出错）会同时发到这里；同样的 10 分钟内不重复</Empty>}
-          {nts.map((n) => (
-            <div key={n.id}>
-              <Row title={<>{NK[n.kind].label} · {n.name} {n.lastError ? <Tag tone="danger">发不出去</Tag> : n.lastOk ? <Tag tone="ok">好的</Tag> : null}</>}
-                sub={n.lastError ? <span data-no-i18n="">{n.lastError}</span> : `发：${n.events.map((e) => EV.find((x) => x.value === e)?.label).join('、')} · 凭证 ${n.credName ?? '不在了'}`}
-                right={<span className="row-actions"><button className="btn ghost sm" onClick={() => call('POST', `/api/notifiers/${n.id}/test`, undefined, '已发一条测试')}>试一下</button><Toggle on={n.enabled} onChange={(v) => call('PUT', `/api/notifiers/${n.id}`, { enabled: v })} /><button className="btn ghost sm" onClick={() => { if (confirm(`去掉「${n.name}」？`)) call('DELETE', `/api/notifiers/${n.id}`, undefined, '已去掉') }}>删</button></span>} />
-              <div className="pad chips">
-                {EV.map((e) => {
-                  const on = n.events.includes(e.value)
-                  return <button key={e.value} className={'chip' + (on ? ' on' : '')} onClick={() => call('PUT', `/api/notifiers/${n.id}`, { events: on ? n.events.filter((x) => x !== e.value) : [...n.events, e.value] })}>{e.label}</button>
-                })}
-              </div>
-            </div>
-          ))}
+        <Section title="提醒发到哪">
+          <Row title="通知" sub={nts.length ? `${nts.length} 个外部渠道 + App 推送；按等级、项目分，免打扰、追着响` : 'App 推送；还能发到 Telegram、企业微信、钉钉、飞书、邮件、Webhook'} chevron onClick={() => nav.push({ page: 'notify' })} />
         </Section>
         <p className="hint">令牌、Webhook 地址、授权码直接在这里贴：加密存成「凭证 → 消息渠道」，AI 拿不到。</p>
       </div>
       {addIn && <AddInSheet kind={addIn} creds={creds.filter((c) => c.group === '消息渠道')} onClose={() => setAddIn(null)} />}
-      {addOut && <AddOutSheet kind={addOut} creds={creds.filter((c) => c.group === '消息渠道')} onClose={() => setAddOut(null)} />}
     </div>
   )
 }
@@ -162,9 +146,9 @@ function AddInSheet({ kind, creds, onClose }: { kind: 'email' | 'slack'; creds: 
   )
 }
 
-function AddOutSheet({ kind, creds, onClose }: { kind: Notifier['kind']; creds: { id: string; name: string }[]; onClose: () => void }) {
+export function AddOutSheet({ kind, creds, onClose }: { kind: Notifier['kind']; creds: { id: string; name: string }[]; onClose: () => void }) {
   const g = OUT_GUIDE[kind]
-  const [f, setF] = useState({ name: NK[kind].label, cred: '', secret: '', secretUser: '', chatId: '', smtpHost: '', smtpPort: '465', smtpUser: '', to: '', events: ['decide', 'error'] as string[] })
+  const [f, setF] = useState({ name: NK[kind].label, cred: '', secret: '', secretUser: '', chatId: '', smtpHost: '', smtpPort: '465', smtpUser: '', to: '' })
   const up = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }))
   const mail = MAIL.find((m) => m.smtp === f.smtpHost)
   const save = async () => { if (await call('POST', '/api/notifiers', { kind, ...f, to: f.to || f.smtpUser, smtpPort: Number(f.smtpPort) || 465 }, '已加上：点「试一下」发一条看看')) onClose() }
@@ -187,9 +171,7 @@ function AddOutSheet({ kind, creds, onClose }: { kind: Notifier['kind']; creds: 
         <SecretOrCred label={g.secret} ph={g.ph} creds={creds} f={f} setF={up} />
         {g.signKey && !f.cred && <Field label={g.signKey}><input type="password" value={f.secretUser} onChange={(e) => up({ secretUser: e.target.value })} autoComplete="new-password" /></Field>}
         {kind === 'email' && <Field label="发给谁（不填发给自己）"><input value={f.to} onChange={(e) => up({ to: e.target.value })} placeholder={f.smtpUser || 'you@example.com'} /></Field>}
-        <div className="field"><span className="field-label">发哪些</span>
-          <div className="chips">{EV.map((e) => <button key={e.value} className={'chip' + (f.events.includes(e.value) ? ' on' : '')} onClick={() => up({ events: f.events.includes(e.value) ? f.events.filter((x) => x !== e.value) : [...f.events, e.value] })}>{e.label}</button>)}</div>
-        </div>
+        <p className="hint">加上后默认接「严重」「重要」的提醒；接哪些等级、哪些项目在「通知」页改。</p>
         <button className="btn primary" disabled={!f.cred && !f.secret.trim()} onClick={save}>加上</button>
       </div>
     </Sheet>

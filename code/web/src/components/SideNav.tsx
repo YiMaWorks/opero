@@ -79,6 +79,7 @@ export function SideNav({ tab, active, onPick }: Props) {
       ['triggers', '触发器', '触', `${s.triggers.filter((t) => t.enabled).length}`],
       ['knowledge', '知识库', '知', `${s.kb.length}`],
       ['domains', '域名', '域', ''],
+      ['notify', '通知', '通', ''],
       ['inbox', '收件箱', '收', ''],
       ['channels', '消息渠道', '渠', ''],
       ['audit', '操作记录', '记', ''],

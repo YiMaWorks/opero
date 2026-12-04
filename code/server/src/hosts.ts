@@ -12,8 +12,12 @@ export const isLocal = (host?: string) => !host || host === LOCAL
 export const claudeBin = (host?: string) => (isLocal(host) ? cfg.claudeBin : 'claude')
 export const codexBin = (host?: string) => (isLocal(host) ? cfg.codexBin : 'codex')
 /** 各种执行器的命令（claude / codex / qwen / codebuddy）：本机按配置，远程用 AI 用户 PATH 里的 */
+const OTHER_BINS: Record<string, { cfg: () => string; remote: string }> = {
+  qwen: { cfg: () => cfg.qwenBin, remote: 'qwen' }, codebuddy: { cfg: () => cfg.codebuddyBin, remote: 'codebuddy' },
+  kimi: { cfg: () => cfg.kimiBin, remote: 'kimi' }, qoder: { cfg: () => cfg.qoderBin, remote: 'qodercn' }, minimax: { cfg: () => cfg.minimaxBin, remote: 'mcode' },
+}
 export const execBin = (kind: string, host?: string) =>
-  kind === 'codex' ? codexBin(host) : kind === 'qwen' ? (isLocal(host) ? cfg.qwenBin : 'qwen') : kind === 'codebuddy' ? (isLocal(host) ? cfg.codebuddyBin : 'codebuddy') : claudeBin(host)
+  kind === 'codex' ? codexBin(host) : OTHER_BINS[kind] ? (isLocal(host) ? OTHER_BINS[kind].cfg() : OTHER_BINS[kind].remote) : claudeBin(host)
 
 /** 本机：以 AI 用户跑一个命令（登录 shell，PATH 里有它自己装的 claude / codex） */
 export function spawnAi(bin: string, args: string[], env: Record<string, string>, cwd: string): ChildProcess {
