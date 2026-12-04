@@ -28,6 +28,8 @@ export interface CredType {
   /** 用户名：auto = 测试时自动认出来，不用填 */
   user?: { label: string; placeholder?: string; optional?: boolean; def?: string } | 'auto'
   secret: { label: string; placeholder?: string; multiline?: boolean; file?: boolean }
+  /** 一个凭证存好几样（微信小程序：AppSecret + 代码上传密钥）：存成 JSON，员工写 {{secret:名字.key}} 用其中一样；有它就不显示上面那一个 secret 框 */
+  parts?: { key: string; label: string; placeholder?: string; multiline?: boolean; file?: boolean; optional?: boolean; hint?: string }[]
   guide: CredGuide
   /** 能不能「测试连接」 */
   testable?: boolean
@@ -379,6 +381,23 @@ export const CRED_META: CredGroupMeta[] = [
             '测试连接会列出能看到的任务；然后在项目的编译设置里把打包工具选成 Jenkins，点「生成流水线」',
           ],
           perms: 'Overall/Read、Job/Create、Job/Configure、Job/Build、Job/Read',
+        },
+      },
+      {
+        kind: '微信小程序', fields: [{ key: 'appid', label: 'AppID', placeholder: 'wx 开头的 18 位' }], secret: { label: 'AppSecret' }, testable: true,
+        parts: [
+          { key: 'appSecret', label: 'AppSecret（小程序密钥）', hint: '后台登录（code2Session）、调微信接口用' },
+          { key: 'uploadKey', label: '代码上传密钥（可选）', multiline: true, file: true, optional: true, placeholder: '-----BEGIN RSA PRIVATE KEY-----', hint: '下载的 private.<AppID>.key 文件的内容：让员工用 miniprogram-ci 自动上传代码 / 提审' },
+        ],
+        guide: {
+          link: { label: '打开微信公众平台', url: 'https://mp.weixin.qq.com/' },
+          steps: [
+            '用小程序管理员的微信扫码登录 mp.weixin.qq.com，进「开发管理 → 开发设置」',
+            '「开发者 ID」里复制 AppID；AppSecret 点「生成」或「重置」，管理员扫码确认后复制（只显示一次，重置后旧的就失效了）',
+            '同一页「小程序代码上传」：点「生成」下载代码上传密钥（private.xxx.key），用「从文件读」选它；「IP 白名单」里加上编译机的出口 IP，或者关掉白名单',
+            '「IP 白名单」（接口调用那里）开着的话，把 Opero 这台的 IP 加进去，「测试连接」才能通过；测试失败时提示里会写是哪个 IP',
+            '员工用的时候写 {{secret:凭证名字.appSecret}}、{{secret:凭证名字.uploadKey}}；AppID 不是秘密，员工直接能看到',
+          ],
         },
       },
       { kind: '令牌', fields: [], secret: { label: '令牌' }, guide: { steps: ['贴上第三方平台给你的令牌 / API Key', '名字起一个员工好认的（比如「短信平台令牌」），员工在命令里写 {{secret:短信平台令牌}} 就会被换成它', '值不会给员工看到，命令的输出里出现了也会被打码'] } },

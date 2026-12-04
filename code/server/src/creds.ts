@@ -46,6 +46,23 @@ async function http(url: string, init: RequestInit = {}, ms = 12_000) {
 }
 
 /** 测一个凭证；secret 不给就用已经存的（调用方传进来） */
+/** 微信小程序：用 AppID + AppSecret 换一次 access_token（不改任何东西）；IP 白名单拦了就说清楚把哪个 IP 加进去 */
+async function testWxMini(m: Record<string, string>, secret: string): Promise<TestResult> {
+  let parts: Record<string, string> = {}
+  try { parts = JSON.parse(secret) } catch { return { ok: false, msg: '存的值不对（要 AppSecret）' } }
+  const appid = (m.appid ?? '').trim()
+  if (!appid || !parts.appSecret) return { ok: false, msg: '要填 AppID 和 AppSecret' }
+  const r = await fetch(`https://api.weixin.qq.com/cgi-bin/token?grant_type=client_credential&appid=${encodeURIComponent(appid)}&secret=${encodeURIComponent(parts.appSecret)}`, { signal: AbortSignal.timeout(15_000) })
+  const j = (await r.json().catch(() => ({}))) as { access_token?: string; errcode?: number; errmsg?: string }
+  const up = parts.uploadKey ? (/BEGIN [A-Z ]*PRIVATE KEY/.test(parts.uploadKey) ? '；代码上传密钥格式对（能不能上传要等真传一次，白名单要有编译机的 IP）' : '；代码上传密钥不像私钥文件的内容（-----BEGIN … PRIVATE KEY-----）') : '；没填代码上传密钥（只能登录，不能自动上传代码）'
+  if (j.access_token) return { ok: true, msg: `AppID、AppSecret 对${up}` }
+  const ip = String(j.errmsg ?? '').match(/\d{1,3}(\.\d{1,3}){3}/)?.[0]
+  if (j.errcode === 40164 || /whitelist/i.test(String(j.errmsg))) return { ok: false, msg: `微信拦了：Opero 这台的 IP${ip ? ` ${ip}` : ''} 不在白名单。到小程序后台「开发管理 → 开发设置 → IP 白名单」加上它再测${up}` }
+  if (j.errcode === 40125 || j.errcode === 40001) return { ok: false, msg: 'AppSecret 不对（重置过就要贴新的）' }
+  if (j.errcode === 40013) return { ok: false, msg: 'AppID 不对' }
+  return { ok: false, msg: `微信说：${j.errcode ?? r.status} ${j.errmsg ?? ''}`.trim() }
+}
+
 export async function testCred(c: Pick<Credential, 'group' | 'kind' | 'meta' | 'user'>, secret: string): Promise<TestResult> {
   const m = c.meta ?? {}
   try {
@@ -55,7 +72,10 @@ export async function testCred(c: Pick<Credential, 'group' | 'kind' | 'meta' | '
       case '云账号': return await testCloud(c.kind, m, secret)
       case 'AI': return await testAi(c.kind, m, secret)
       case '服务器': return await testSsh(c.kind, m, c.user ?? '', secret)
-      case '其它': if (c.kind === 'Jenkins') return await testJenkins(m, c.user ?? '', secret); return { ok: true, msg: '这一类不用测试：用的时候才知道对不对' }
+      case '其它':
+        if (c.kind === 'Jenkins') return await testJenkins(m, c.user ?? '', secret)
+        if (c.kind === '微信小程序') return await testWxMini(m, secret)
+        return { ok: true, msg: '这一类不用测试：用的时候才知道对不对' }
       default: return { ok: true, msg: '这一类不用测试：用的时候才知道对不对' }
     }
   } catch (e) {

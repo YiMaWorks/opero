@@ -64,7 +64,7 @@ export function LiveCredentialsPage({ params, nav }: PageProps) {
                 return (
                   <Row key={c.id} chevron onClick={() => nav.push({ page: 'credentialEdit', params: { id: c.id } })}
                     title={<>{c.name} <Tag tone={envTone(c.env)}>{c.env}</Tag> <StatusTag c={c} /> {!c.aiAllowed && <Tag>只有你能用</Tag>}</>}
-                    sub={`${typeLabel(c.group, c.kind)} · ${!c.aiAllowed ? '员工不能用' : us.length ? `给 ${us.map((e) => e.name).join('、')} 用` : '还没给员工用'}`} />
+                    sub={`${typeLabel(c.group, c.kind)} · ${!c.aiAllowed ? '员工不能用' : us.length ? `给 ${us.map((e) => e.name).join('、')} 用` : '还没给员工用'}${c.meta?.derived ? ` · ${originText(c, list, emps)}` : ''}`} />
                 )
               })}
             </Section>
@@ -106,11 +106,55 @@ export function LiveCredentialEditPage({ params, nav }: PageProps) {
       </div>
     )
   }
-  return <CredForm key={`${group}/${kind}`} existing={existing} group={group} kind={kind} t={t} setKind={setKind} back={() => (existing || params.group ? nav.back() : setGroup(''))} nav={nav} emps={emps} />
+  return <CredForm key={`${group}/${kind}`} existing={existing} group={group} kind={kind} t={t} setKind={setKind} back={() => (existing || params.group ? nav.back() : setGroup(''))} nav={nav} emps={emps} req={params.req} />
 }
 
-function CredForm({ existing, group, kind, t, setKind, back, nav, emps }: {
-  existing?: Credential; group: CredGroup; kind: string; t?: CredType; setKind: (k: string) => void; back: () => void; nav: PageProps['nav']; emps: Employee[]
+/** 派生凭证的来历：用哪个管理员账号开的、哪个员工要的 */
+function originText(c: Credential, creds: Credential[], emps: Employee[]): string {
+  const m = c.meta ?? {}
+  const p = m.parent ? creds.find((x) => x.id === m.parent)?.name ?? '已删掉的账号' : ''
+  const by = m.by ? emps.find((e) => e.id === m.by)?.name : ''
+  const what = m.derived === 'db' ? `用「${p}」开的${m.access === 'ro' ? '只读' : '读写'}账号`
+    : m.derived === 'ssh' ? 'Opero 生成的 SSH 密钥（公钥挂在目标服务器上）'
+      : m.derived === 'deploy' ? `Opero 挂到仓库上的${m.write ? '能推送' : '只读'}部署密钥`
+        : m.derived === 'android' ? 'Opero 生成的安卓签名证书' : '随机生成的密钥'
+  return by ? `${what} · ${by} 要的` : what
+}
+
+/** 员工要凭证、你手里已经有合用的：直接给它用（同类型的排前面），不用再新加一个 */
+function UseExisting({ req, group, kind, done }: { req: string; group: CredGroup; kind: string; done: () => void }) {
+  const msg = useStore((s) => Object.values(s.messages).flat().find((m) => m.id === req))
+  const creds = useStore((s) => s.credentials)
+  const emp = useStore((s) => s.employees.find((e) => e.id === String((msg?.card?.data.credReq as { emp?: string } | undefined)?.emp ?? '')))
+  const [busy, setBusy] = useState('')
+  if (!msg?.card || msg.card.state !== 'open' || !emp) return null
+  const mine = new Set(emp.creds ?? [])
+  const list = creds.filter((c) => c.group === group && !mine.has(c.id))
+    .sort((a, b) => Number(b.kind.toLowerCase() === kind.toLowerCase()) - Number(a.kind.toLowerCase() === kind.toLowerCase()))
+  if (!list.length) return null
+  const use = async (id: string, name: string) => {
+    setBusy(id)
+    const r = await call('POST', `/api/messages/${req}/action`, { action: 'use', cred: id }, `已把「${name}」给 ${emp.name} 用，它接着做`)
+    setBusy('')
+    if (r) done()
+  }
+  return (
+    <div className="use-existing">
+      <b>{`已经有合用的？直接给 ${emp.name} 用`}</b>
+      <span className="sub">{`它要的是新的「${kind || group}」凭证；手里已经有的，点一下就给它，不用再加`}</span>
+      {list.map((c) => (
+        <div key={c.id} className="use-existing-row">
+          <span className="row-main"><span data-no-i18n="">{c.name}</span><small>{`${c.kind}${c.user ? ` · ${c.user}` : ''}${c.aiAllowed ? '' : ' · 只有你能用（给它要验证本人）'}`}</small></span>
+          <button className="btn default sm" disabled={!!busy} onClick={() => use(c.id, c.name)}>{busy === c.id ? '…' : '给它用'}</button>
+        </div>
+      ))}
+      <span className="sub">都不合用就在下面新加一个</span>
+    </div>
+  )
+}
+
+function CredForm({ existing, group, kind, t, setKind, back, nav, emps, req }: {
+  existing?: Credential; group: CredGroup; kind: string; t?: CredType; setKind: (k: string) => void; back: () => void; nav: PageProps['nav']; emps: Employee[]; req?: string
 }) {
   const gm = groupMeta(group)!
   const source = useStore((s) => s.dataSources.find((d) => d.credential === existing?.id))
@@ -119,6 +163,7 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps }: {
   const [meta, setMeta] = useState<Record<string, string>>(initMeta)
   const [user, setUser] = useState(carried?.user ?? existing?.user ?? (t?.user && t.user !== 'auto' ? t.user.def ?? '' : ''))
   const [secret, setSecret] = useState(carried?.password ?? '')
+  const [parts, setParts] = useState<Record<string, string>>({})
   const [conn, setConn] = useState('')
   // 贴连接串：认出来就拆进下面各格（类型不对先换类型）
   const pasteConn = (v: string) => {
@@ -139,10 +184,10 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps }: {
   const [busy, setBusy] = useState('')
   const [shown, setShown] = useState<string | null>(null)
   const isDbSql = group === '数据库' && ['MySQL', 'MariaDB', 'PostgreSQL', 'SQL Server', 'Oracle'].includes(kind)
-  const body = () => ({ group, kind, meta, user: t?.user === 'auto' ? undefined : user, secret: secret || undefined, name: name.trim() || undefined, env, aiAllowed, ...(isDbSql ? { writable } : {}) })
+  const body = () => ({ group, kind, meta, user: t?.user === 'auto' ? undefined : user, secret: t?.parts ? undefined : secret || undefined, ...(t?.parts ? { secretParts: parts } : {}), name: name.trim() || undefined, env, aiAllowed, ...(isDbSql ? { writable } : {}) })
   const missing = (t?.fields ?? []).filter((f) => !f.optional && !meta[f.key]?.trim()).map((f) => f.label)
     .concat(t?.user && t.user !== 'auto' && !t.user.optional && !user.trim() ? [t.user.label] : [])
-    .concat(!existing && !secret ? [t?.secret.label ?? '值'] : [])
+    .concat(t?.parts ? (existing ? [] : t.parts.filter((p) => !p.optional && !parts[p.key]?.trim()).map((p) => p.label)) : !existing && !secret ? [t?.secret.label ?? '值'] : [])
 
   const runTest = async () => {
     if (missing.length) { toast(`先填：${missing.join('、')}`); return }
@@ -167,9 +212,18 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps }: {
     const r = await call<{ value: string }>('POST', `/api/credentials/${existing!.id}/reveal`)
     if (r) setShown(r.value)
   }
+  const dbAcct = existing?.meta?.derived === 'db'
+  const remote = ['db', 'ssh', 'deploy'].includes(existing?.meta?.derived ?? '')
+  const allCreds = useStore((st) => st.credentials)
   const remove = async () => {
-    if (!existing || !confirm(`删掉「${existing.name}」？${group === '数据库' ? '「数据」里的这个库也会去掉；' : ''}用到它的服务器 / 仓库会连不上，员工那边的授权也会去掉`)) return
-    if (await call('DELETE', `/api/credentials/${existing.id}`, undefined, '已删除')) nav.back()
+    if (!existing || !confirm(`删掉「${existing.name}」？${dbAcct ? `这是 Opero 开的库账号：库里的账号 ${existing.user} 也一起删掉（库和数据不动）；` : existing.meta?.derived === 'ssh' ? '目标服务器上的这把公钥一起摘掉；' : existing.meta?.derived === 'deploy' ? '仓库上的这个部署密钥一起摘掉；' : ''}${group === '数据库' ? '「数据」里的这个库也会去掉；' : ''}用到它的服务器 / 仓库会连不上，员工那边的授权也会去掉`)) return
+    const r = await call<{ ok: boolean; note?: string }>('DELETE', `/api/credentials/${existing.id}${remote ? '?cleanup=1' : ''}`)
+    if (r) { toast(r.note ? `已删除：${r.note}` : '已删除'); nav.back() }
+  }
+  // Opero 开的（派生凭证）：换密码 / 换值（库账号在库里一起改）
+  const rotate = async () => {
+    if (!existing || !confirm(dbAcct ? `给「${existing.name}」换个新密码？库里一起改；用旧密码的服务（.env 里的）要马上改成新的，不然连不上` : existing.meta?.derived === 'secret' ? `给「${existing.name}」换个新值？用旧值的地方要马上改` : `给「${existing.name}」换一对新密钥？旧的马上摘掉，用旧私钥的机器要换成新的`)) return
+    await call('POST', `/api/credentials/${existing.id}/rotate`, undefined, '已换好：记得让员工把用到它的配置重新写一遍')
   }
   const link = t?.guide.link ? fillUrl(t.guide.link.url, meta, t) : ''
   const users = existing ? usersOf(emps, existing.id) : []
@@ -179,6 +233,7 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps }: {
       <PageHeader title={existing ? existing.name : `新增「${group}」凭证`} sub={existing ? `${group} · ${typeLabel(group, kind)}` : gm.desc} onBack={back}
         right={<button className="btn primary sm" disabled={busy === 'save'} onClick={save}>{busy === 'save' ? '保存中…' : '保存'}</button>} />
       <div className="page-body form">
+        {!existing && req && <UseExisting req={req} group={group} kind={kind} done={back} />}
         {gm.note && <div className="banner b-info">{gm.note}</div>}
         {(!existing || !typeMeta(group, kind)) && gm.types.length > 1 && (
           <Field label="类型">
@@ -225,12 +280,28 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps }: {
               </Field>
             )}
             {t.user === 'auto' && existing?.user && <Row title="账号" right={existing.user} sub="测试时自动认出来的" />}
-            <Field label={existing ? `${t.secret.label}（留空 = 不改）` : t.secret.label} hint="加密存起来；员工要用时由 Opero 代它去连，明文不给 AI">
+            {t.parts && t.parts.map((p) => (
+              <Field key={p.key} label={existing ? `${p.label}（留空 = 不改）` : p.label} hint={p.hint}>
+                {p.multiline
+                  ? <textarea className="mono code-edit" rows={4} value={parts[p.key] ?? ''} onChange={(e) => setParts({ ...parts, [p.key]: e.target.value })} placeholder={p.placeholder} />
+                  : <input type="password" value={parts[p.key] ?? ''} onChange={(e) => setParts({ ...parts, [p.key]: e.target.value })} placeholder={p.placeholder ?? '••••••••'} autoComplete="new-password" />}
+                {p.file && <label className="btn ghost sm part-file">从文件读<input type="file" hidden onChange={async (e) => {
+                  const f = e.target.files?.[0]
+                  e.target.value = ''
+                  if (!f) return
+                  if (f.size > 64 * 1024) { toast('文件太大，不像密钥'); return }
+                  const v = await f.text()
+                  setParts((x) => ({ ...x, [p.key]: v }))
+                }} /></label>}
+              </Field>
+            ))}
+            {t.parts && <p className="field-hint">{`都加密存在一个凭证里；员工用其中一样写 {{secret:名字.${t.parts.map((p) => p.key).join(' / ')}}}，看不到值。`}</p>}
+            {!t.parts && <Field label={existing ? `${t.secret.label}（留空 = 不改）` : t.secret.label} hint="加密存起来；员工要用时由 Opero 代它去连，明文不给 AI">
               {t.secret.multiline
                 ? <textarea className="mono code-edit" rows={5} value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={t.secret.placeholder} />
                 : <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={t.secret.placeholder ?? '••••••••'} autoComplete="new-password" />}
-            </Field>
-            {t.secret.file && (
+            </Field>}
+            {!t.parts && t.secret.file && (
               <label className="btn ghost sm">从文件读<input type="file" hidden onChange={async (e) => {
                 const f = e.target.files?.[0]
                 e.target.value = ''
@@ -280,6 +351,16 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps }: {
         )}
         {existing && group === '代码仓库' && (
           <div className="row-actions start"><button className="btn default" onClick={() => nav.push({ page: 'workspaceAdd', params: { credential: existing.id } })}>用它接入一个仓库</button></div>
+        )}
+        {existing?.meta?.derived && (
+          <Section title="来历">
+            <Row title={originText(existing, allCreds, emps)}
+              sub={dbAcct ? `库 ${existing.meta.db ?? ''} · 账号 ${existing.user ?? ''} · 密码 Opero 随机生成，员工看不到`
+                : existing.meta.derived === 'deploy' ? `${existing.meta.sshUrl ?? ''} · 私钥员工看不到`
+                  : existing.meta.derived === 'android' ? '以后不能换：换了已经装了 App 的手机装不上新版本；要另外备份就在下面「明文」里查看'
+                    : existing.meta.derived === 'ssh' ? `${existing.user ?? ''}@${existing.meta.host ?? ''} · 私钥员工看不到` : '值由 Opero 随机生成，员工看不到'}
+              right={existing.meta.derived === 'android' ? undefined : <button className="btn default sm" onClick={rotate}>{dbAcct ? '换密码' : existing.meta.derived === 'secret' ? '换个值' : '换一对密钥'}</button>} />
+          </Section>
         )}
         {existing && (
           <Section title="明文">

@@ -152,7 +152,12 @@ export default function App() {
   // 卡片按钮 = 工具调用（正式版走网关：判定 → 审计 → 执行）；这里按原型演示处理
   const onCardAction = (sid: string) => (card: Card, action: CardAction, extra?: Record<string, unknown>) => {
     if (action.panel === 'diff') { setPanel([{ page: 'diff', params: { sid } }]); return }
-    if (action.panel === 'credentialEdit') { setPanel([{ page: 'credentialEdit', params: (action.args ?? {}) as Record<string, string> }]); return }
+    if (action.panel === 'credentialEdit') {
+      // 员工要凭证的卡片：带上是哪条消息，页面上能直接「用已有的」
+      const req = card.data.credReq ? Object.values(getState().messages).flat().find((m) => m.card?.id === card.id)?.id : undefined
+      setPanel([{ page: 'credentialEdit', params: { ...(action.args ?? {}), ...(req ? { req } : {}) } as Record<string, string> }])
+      return
+    }
     if (action.panel === 'query') { setPanel([{ page: 'queryResult', params: { sid, cardId: card.id } }]); return }
     if (action.panel === 'release') { setPanel([{ page: 'release', params: { id: String(action.args?.id ?? card.data.rel ?? '') } }]); return }
     if (LIVE) { cardAction(card, action, extra); return }

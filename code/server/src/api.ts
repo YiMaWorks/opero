@@ -48,6 +48,7 @@ import type { Card, Credential, DataSource, Deploy, Device, Employee, Issue, KbD
 import * as memory from './memory.ts'
 import * as issues from './issues.ts'
 import * as logwatch from './logwatch.ts'
+import * as derived from './derived.ts'
 import { cleanPolicy } from './policy.ts'
 import { deployProtected, envOf, isProtected } from './env.ts'
 import { certType } from './signing.ts'
@@ -926,6 +927,20 @@ route('POST', '/api/messages/:id/action', async (c) => {
   if (card.state !== 'open' && !relBtn) throw bad('已经处理过了')
   // 「以后再说」所有等你的卡片都能点（以前发的卡片上没有这个按钮，也认）
   const needYou = !!(card.data.needYou || card.data.credReq || card.type === 'confirm' || card.type === 'ask' || card.type === 'issue')
+  // 员工要新凭证、主人手里已经有合用的：「用已有的」→ 给它开（只有本人能用的要验证本人）、卡片标完成、告诉它接着做
+  if (card.data.credReq && c.body?.action === 'use') {
+    const q = card.data.credReq as { emp: string }
+    const cred = get<Credential>('credentials', String(c.body?.cred ?? ''))
+    const e = get<Employee>('employees', q.emp)
+    if (!cred || !e) throw bad('这个凭证或员工已经不在了')
+    if (!cred.aiAllowed) needVerify(c)
+    permissions.setPerm(e, 'credential', cred.id, true)
+    const result = `你给了已有的「${cred.name}」`
+    patchMsg(c.params.id, { card: { ...card, state: 'done', result } })
+    syncWaiting(found.sid)
+    runner.send(e.id, `主人没有新加，给了你已有的凭证「${cred.name}」（${cred.group} · ${cred.kind}），已经能用了，接着做；不合用就说清楚还缺什么。`)
+    return { ok: true, result }
+  }
   const act = card.actions.find((a) => a.id === c.body?.action) ?? (c.body?.action === 'later' && needYou ? { id: 'later', label: '以后再说' } : undefined)
   if (!act) throw bad('没有这个按钮')
   const verified = !!c.sess && Date.now() - c.sess.verified < auth.VERIFY_MS
@@ -1135,11 +1150,16 @@ async function saveCred(c: Ctx, id?: string) {
   if (id && !old) throw new HttpError(404, '没有')
   const group = CRED_GROUPS.includes(String(b.group)) ? String(b.group) : old?.group ?? '其它'
   const kind = String(b.kind ?? old?.kind ?? '').trim().slice(0, 40) || '令牌'
-  const meta = cleanMeta(b.meta ?? old?.meta)
+  let meta = cleanMeta(b.meta ?? old?.meta)
+  if (b.secretParts && !meta) meta = {}
   let user = b.user !== undefined ? String(b.user).trim() : old?.user
   // 一行的值（令牌、Key、密码）去掉首尾空白：复制时常多带空格、换行；私钥、证书这类多行的原样存
   const rawSecret = b.secret ? String(b.secret) : ''
-  const secret = rawSecret.trim().includes('\n') ? rawSecret : rawSecret.trim()
+  let secret = rawSecret.trim().includes('\n') ? rawSecret : rawSecret.trim()
+  // 一个凭证存好几样（微信小程序：AppSecret + 代码上传密钥）：存成 JSON，没填的那样沿用原来的；meta.parts 记有哪几样
+  const parts = mergeParts(b.secretParts, old)
+  if (parts) { secret = parts.json; if (meta) meta.parts = parts.keys }
+  else if (old?.meta?.parts && meta) meta.parts = old.meta.parts
   if (!old && !secret) throw bad(group === '数据库' || group === '服务器' ? '密码要填' : '密钥 / 令牌要填')
   // 存之前真的连一次：结果记在凭证上（连不上也存，网页上标红，方便以后再试）
   const t = await testCred({ group, kind, meta, user }, secret || (old ? getSecret(old.id) ?? '' : ''))
@@ -1163,6 +1183,16 @@ async function saveCred(c: Ctx, id?: string) {
   }
   audit({ via: '—', action: old ? 'credential.update' : 'credential.create', target: `${name}（${group} · ${kind}）`, level: '危险', result: '成功', how: '本人' })
   return pub('credentials', cred)
+}
+/** 好几样的值：新填的覆盖、没填的沿用存着的；都空返回 null（不改） */
+function mergeParts(input: unknown, old?: Credential): { json: string; keys: string } | null {
+  if (!input || typeof input !== 'object') return null
+  let cur: Record<string, string> = {}
+  if (old) { try { cur = JSON.parse(getSecret(old.id) ?? '{}') } catch { /* 原来不是 JSON */ } }
+  const add = Object.fromEntries(Object.entries(input as Record<string, unknown>).filter(([k, v]) => /^\w{1,30}$/.test(k) && typeof v === 'string' && v.trim()).map(([k, v]) => [k, (v as string).includes('\n') ? (v as string) : (v as string).trim()]))
+  if (!Object.keys(add).length && old) return null
+  const next = { ...cur, ...add }
+  return { json: JSON.stringify(next), keys: Object.keys(next).join(',') }
 }
 /** 员工 request_credential 要过的：同一类（给了类型就同类型）的新凭证存好了 → 给它开、卡片标完成、告诉它接着做 */
 function answerCredRequests(cred: Credential) {
@@ -1209,7 +1239,8 @@ function syncDataSource(cred: Credential, writable: unknown, connected: boolean)
 route('POST', '/api/credentials/test', async (c) => {
   const b = c.body ?? {}
   const old = b.id ? get<Credential>('credentials', String(b.id)) : undefined
-  const secret = b.secret ? String(b.secret) : old ? getSecret(old.id) ?? '' : ''
+  const parts = mergeParts(b.secretParts, old)
+  const secret = parts ? parts.json : b.secret ? String(b.secret) : old ? getSecret(old.id) ?? '' : ''
   if (!secret) throw bad('先填密码 / 令牌')
   const r = await testCred({ group: String(b.group ?? old?.group ?? ''), kind: String(b.kind ?? old?.kind ?? ''), meta: cleanMeta(b.meta ?? old?.meta), user: b.user !== undefined ? String(b.user) : old?.user }, secret)
   if (old && !b.secret) put1('credentials', { ...old, test: { ok: r.ok, msg: r.msg, at: Date.now(), details: r.details } })
@@ -1259,14 +1290,66 @@ route('GET', '/api/credentials/:id/repos', async (c) => {
   if (!cr || cr.group !== '代码仓库') throw new HttpError(404, '没有')
   try { return { repos: await gitRepos(cr.kind, cr.meta ?? {}, getSecret(cr.id) ?? '') } } catch (e) { throw bad(`读不到仓库列表：${(e as Error).message}`) }
 })
-route('DELETE', '/api/credentials/:id', (c) => {
+// ---------- 派生凭证（员工自己开：建库账号、随机密钥；derived.ts） ----------
+route('POST', '/api/credentials/derive', async (c) => {
+  const b = c.body ?? {}
+  const by = b.by ? get<Employee>('employees', String(b.by)) : undefined
+  const ws = b.ws ? String(b.ws) : undefined
+  try {
+    if (b.type === 'db') {
+      const admin = get<Credential>('credentials', String(b.parent ?? ''))
+      if (!admin) throw new Error('没有这个管理员库账号')
+      const cred = await derived.createDb({ admin, db: String(b.db ?? '').trim(), user: String(b.user ?? '').trim(), access: b.access === 'ro' ? 'ro' : 'rw', name: b.name, by, ws })
+      audit({ via: by?.name ?? '—', action: 'credential.derive', target: `${cred.name}（用「${admin.name}」建库 ${b.db}、账号 ${b.user}）`, level: '危险', result: '成功', how: by ? '员工开的' : '本人' })
+      return pub('credentials', cred)
+    }
+    if (b.type === 'ssh') {
+      const target = get<Server>('servers', String(b.server ?? ''))
+      if (!target) throw new Error('没有这台服务器')
+      const cred = await derived.createSsh({ target, user: b.user ? String(b.user) : undefined, name: b.name, by, ws })
+      audit({ via: by?.name ?? '—', action: 'credential.derive', target: `${cred.name}（公钥挂到「${target.name}」的 ${cred.user}）`, level: '危险', result: '成功', how: by ? '员工开的' : '本人' })
+      return pub('credentials', cred)
+    }
+    if (b.type === 'deploy') {
+      const w = get<Workspace>('workspaces', String(b.ws ?? ''))
+      if (!w) throw new Error('没有这个项目')
+      const cred = await derived.createDeployKey({ w, write: b.write === true, name: b.name, by })
+      audit({ via: by?.name ?? '—', action: 'credential.derive', target: `${cred.name}（${b.write ? '能推送' : '只读'}的部署密钥）`, level: '危险', result: '成功', how: by ? '员工开的' : '本人' })
+      return pub('credentials', cred)
+    }
+    if (b.type === 'android') {
+      const cred = derived.createAndroidKeystore({ name: b.name, alias: b.alias, cn: b.cn, by, ws })
+      audit({ via: by?.name ?? '—', action: 'credential.derive', target: `${cred.name}（安卓签名证书）`, level: '写', result: '成功', how: by ? '员工开的' : '本人' })
+      return pub('credentials', cred)
+    }
+    if (b.type === 'secret') {
+      const cred = derived.createSecret({ name: String(b.name ?? ''), length: b.length, note: b.note, env: b.env, by, ws })
+      audit({ via: by?.name ?? '—', action: 'credential.derive', target: `${cred.name}（随机密钥）`, level: '写', result: '成功', how: by ? '员工开的' : '本人' })
+      return pub('credentials', cred)
+    }
+  } catch (e) { throw bad((e as Error).message) }
+  throw bad('type：db / secret / ssh / deploy / android')
+})
+route('POST', '/api/credentials/:id/rotate', async (c) => {
   const cr = get<Credential>('credentials', c.params.id)
+  if (!cr) throw new HttpError(404, '没有')
+  try {
+    const next = await derived.rotate(cr)
+    audit({ via: String(c.body?.by ?? '—'), action: 'credential.rotate', target: cr.name, level: '危险', result: '成功', how: '换了密码 / 值' })
+    return pub('credentials', next)
+  } catch (e) { throw bad((e as Error).message) }
+})
+route('DELETE', '/api/credentials/:id', async (c) => {
+  const cr = get<Credential>('credentials', c.params.id)
+  // Opero 开的库账号：顺手从库里删掉（库和数据不动）；删不掉就说清楚，凭证照删
+  let note = ''
+  if (cr && c.url.searchParams.get('cleanup') === '1') { try { note = await derived.cleanup(cr) } catch (e) { note = `库里的账号没删掉：${(e as Error).message}` } }
   delSecret(c.params.id)
   del1('credentials', c.params.id)
   for (const d of all<DataSource>('dataSources').filter((x) => x.credential === c.params.id)) del1('dataSources', d.id)
   for (const e of all<Employee>('employees').filter((x) => x.creds?.includes(c.params.id))) put1('employees', { ...e, creds: e.creds!.filter((x) => x !== c.params.id) })
-  audit({ via: '—', action: 'credential.delete', target: cr?.name ?? c.params.id, level: '危险', result: '成功', how: '本人' })
-  return { ok: true }
+  audit({ via: '—', action: 'credential.delete', target: cr?.name ?? c.params.id, level: '危险', result: '成功', how: note ? `本人 · ${note}` : '本人' })
+  return { ok: true, note }
 })
 route('POST', '/api/credentials/:id/reveal', (c) => {
   needVerify(c)

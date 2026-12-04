@@ -26,6 +26,7 @@ import { hostRes } from './resources.ts'
 import { buildScan } from './logscan.ts'
 import * as issues from './issues.ts'
 import * as logwatch from './logwatch.ts'
+import * as derived from './derived.ts'
 import * as releases from './releases.ts'
 import { CERT_TYPES, certType, signFile } from './signing.ts'
 import { providerName } from './build.ts'
@@ -119,7 +120,8 @@ export const TOOLS = [
   { name: 'setup_info', description: 'Everything you need to set up building and releasing a project yourself: repo platform and token, which credentials the owner has (names only, and whether you may use them), existing pipelines on Yunxiao / Jenkins (read them with pipeline_read and reuse their build steps), Opero build settings, release targets, servers with their environment and registered deploy dirs, and what is still missing. Call this first when asked to set up build / release / deploy.', inputSchema: S({ workspace: str('project name or id (default: your project)') }) },
   { name: 'pipeline_read', description: 'Read an existing pipeline the owner already has (Yunxiao pipeline YAML or Jenkins job config.xml) so you can reuse its build / deploy steps in Opero (build_set cmd, release_target_set command). Ids come from setup_info.', inputSchema: S({ tool: { type: 'string', enum: ['yunxiao', 'jenkins'] }, id: str('Yunxiao pipeline id or Jenkins job name'), workspace: str('project (default: yours)') }, ['tool', 'id']) },
   { name: 'release_target_set', description: 'Create or update a release target (environment) of your project: which build component it ships (build; required when the project has more than one; "none" = no build, just run the deploy command), which servers, deploy dir (registered as deployable on those servers automatically), the deploy script inside the package (default deploy.sh) or a deploy command, health-check URL, versions to keep. Targets on production (protected) servers always ask the owner before each release; you cannot loosen a permission the owner set. Then build_try and release_publish.', inputSchema: S({ workspace: str('project (default: yours)'), name: str('target name, e.g. 测试 / 生产'), env: str('which environment this is: 生产 / 预发 / 测试 / 开发 (optional; default = the servers\' environment tag). Marking it 生产 makes every release ask the owner'), build: str('build component name or id to ship, or "none"'), servers: { type: 'array', items: { type: 'string' }, description: 'server names or ids (list_servers)' }, dir: str('absolute deploy dir on the servers'), script: str('deploy script inside the package (default deploy.sh)'), command: str('or: command run in the deploy dir when the package has no script / nothing is built'), health: str('http(s) URL that should answer after deploy'), keep: { type: 'integer', description: 'packages kept per server for rollback (default 5)' }, package: str('instead of servers: store the built (and signed) package into the project\'s package slot, as "platform:channel", e.g. "android:test" / "ios:prod" (platform android / ios / mac / windows / linux, channel test / prod). Use this for apps: no servers, dir or deploy script needed; "none" turns it back into a server target'), permission: { type: 'string', enum: ['auto', 'ask'], description: 'auto = you may release directly (non-production only); ask = owner approves each release' }, sign: str('Android packages must be signed to install: name of an Android signing certificate you may use (build_info lists them), or "none"') }, ['name']) },
-  { name: 'request_credential', description: 'Ask the owner for a key / token / account you need and cannot get yourself (e.g. a Codeup token with pipeline permission, a Jenkins API token, a GitHub token with workflow scope, a database account). Posts a card with a button that opens the right "new credential" page with step-by-step instructions; when the owner saves it, it is granted to you and you get a message to continue. Say exactly which permissions are needed and why. Before asking, check setup_info / list_credentials: if the owner already has it but did not grant it to you, say so instead.', inputSchema: S({ group: { type: 'string', enum: ['代码仓库', '数据库', '服务器', '云账号', '签名证书', '其它'] }, kind: str('type inside the group, e.g. Codeup / GitHub / GitLab / MySQL / Jenkins / 阿里云'), why: str('one or two lines: what you will do with it'), perms: str('exact permissions to tick') }, ['group', 'why']) },
+  { name: 'cred_create', description: 'Create a NEW credential yourself instead of asking the owner — Opero generates the password / value, stores it in the vault and grants it to you; you never see it (use {{secret:<name>}} in server_exec / file_write, e.g. to write a .env). action db: with an admin database credential you can use (MySQL / MariaDB / PostgreSQL), create a database (if missing) and a dedicated account that can only touch it (access rw = full on that database, ro = read only); it is also added to the owner\'s databases. On a production instance the owner confirms a card first. action secret: a random secret (JWT_SECRET, SESSION_SECRET, signing salt…), name it like "<project> · JWT_SECRET". action ssh: an SSH key pair for one server to log in to another (deploy box → app server, backup pulls): the public key goes into authorized_keys of user on server (default: the server\'s login user), the private key is stored as an SSH credential (write it on the other box with file_write {{secret:<name>}}, mode 600). action deploy_key: a deploy key on a project\'s repository via its repo token (GitHub / GitLab / Gitee / Gitea), read-only unless write=true — for a server to git clone / pull over SSH without anyone\'s personal token. action android_keystore: a new Android signing keystore (alias, cn) — only for a NEW app; an app already published must keep its existing key. action rotate: new password / key for a credential Opero created (the database account / authorized_keys / deploy key is changed too; signing keys cannot be rotated) — then rewrite the config that uses it. Only ask the owner (request_credential) for things Opero cannot create: AI / code-platform / cloud root keys, third-party app secrets, the first admin account of a database.', inputSchema: S({ action: { type: 'string', enum: ['db', 'secret', 'ssh', 'deploy_key', 'android_keystore', 'rotate'] }, server: str('ssh: the server to put the public key on'), write: { type: 'boolean', description: 'deploy_key: allow pushing (default read-only)' }, alias: str('android_keystore: key alias (default release)'), cn: str('android_keystore: owner name in the certificate (company / app)'), admin: str('db: the admin database credential name to create with'), db: str('db: database name'), user: str('db: account name (default: same as the database)'), access: { type: 'string', enum: ['rw', 'ro'] }, name: str('name of the new credential (db: optional; secret: required)'), length: { type: 'integer', description: 'secret: length (16–128, default 40)' }, note: str('secret: what it is for'), project: str('project name or id it is for (default: yours)'), credential: str('rotate: credential name'), why: str('one line: why (shown to the owner)') }, ['action']) },
+  { name: 'request_credential', description: 'Ask the owner for a key / token / account you need and cannot get yourself (e.g. a Codeup token with pipeline permission, a Jenkins API token, a GitHub token with workflow scope, a database account). Posts a card with a button that opens the right "new credential" page with step-by-step instructions; when the owner saves it, it is granted to you and you get a message to continue. Say exactly which permissions are needed and why. Before asking, check setup_info / list_credentials: if the owner already has it but did not grant it to you, say so instead (request_permission). Database accounts and random secrets you create yourself with cred_create — never ask the owner for those.', inputSchema: S({ group: { type: 'string', enum: ['代码仓库', '数据库', '服务器', '云账号', '签名证书', '其它'] }, kind: str('type inside the group, e.g. Codeup / GitHub / GitLab / MySQL / Jenkins / 阿里云'), why: str('one or two lines: what you will do with it'), perms: str('exact permissions to tick') }, ['group', 'why']) },
   { name: 'schedule_list', description: 'List the scheduled / webhook tasks (triggers): id, name, when, which employee, what it is told, enabled, last run, webhook path.', inputSchema: S({}) },
   { name: 'schedule_set', description: 'Create or change a scheduled task (trigger) that hands an employee a message on a schedule or when a webhook is called. The owner just says it in chat ("每天 18:00 给我发小结") — you set it up. when: 每 N 分钟 (≥5) / 每 N 小时 / 每天 HH:MM / 工作日 HH:MM / 每周一 HH:MM / webhook. Default employee: you. Write prompt as the full instruction the employee gets each time.', inputSchema: S({ id: str('existing trigger id to change (schedule_list); omit to create'), when: str('schedule rule (see description) or "webhook"'), prompt: str('what the employee is told each time'), employee: str('employee name or id (default: you)'), name: str('short name (optional, auto)'), enabled: { type: 'boolean' }, webhook_secret: str('webhooks only: "generate" = require a signature with a new secret (returned once; put it in GitHub "Secret" / GitLab "Secret token", or sign X-Opero-Signature: sha256=HMAC-SHA256(secret, body)); "none" = no signature') }) },
   { name: 'schedule_delete', description: 'Delete a scheduled task (trigger) by id.', inputSchema: S({ id: str('trigger id') }, ['id']) },
@@ -184,7 +186,7 @@ async function callTool0(run: Run, name: string, args: any): Promise<ToolResult>
     case 'delegate': return delegate(emp, args)
     case 'log_scan': return logScan(emp, args)
     case 'file_write': return fileWrite(run, emp, args)
-    case 'list_credentials': return ok(JSON.stringify(all<Credential>('credentials').filter((c) => c.aiAllowed && emp.creds?.includes(c.id)).map((c) => ({ name: c.name, group: c.group, kind: c.kind, env: c.env })), null, 1) + '\n（只列主人给你开了的；要别的请主人在你的档案「能用的凭证」里勾上）')
+    case 'list_credentials': return ok(JSON.stringify(all<Credential>('credentials').filter((c) => c.aiAllowed && emp.creds?.includes(c.id)).map((c) => ({ name: c.name, group: c.group, kind: c.kind, env: c.env, ...(c.meta?.appid ? { appid: c.meta.appid } : {}), ...(c.meta?.parts ? { use: c.meta.parts.split(',').map((p) => `{{secret:${c.name}.${p}}}`) } : {}) })), null, 1) + '\n（只列主人给你开了的；要别的请主人在你的档案「能用的凭证」里勾上）')
     case 'issue_list': return ok(JSON.stringify(issues.list({ status: args.status }).slice(0, 50).map(issues.summary), null, 1))
     case 'issue_report': try { const r = issues.report(emp, args); return ok(r.isNew ? `已记下（${r.issue.id}）${r.issue.severity === 'high' ? '，已发卡片给主人' : ''}` : `已有这个问题（${r.issue.id}），次数加到 ${r.issue.count}`) } catch (e) { return fail((e as Error).message) }
     case 'issue_update': try { const i = issues.update(emp, args); return ok(`已更新：${i.title} → ${i.status}`) } catch (e) { return fail((e as Error).message) }
@@ -254,6 +256,7 @@ async function callTool0(run: Run, name: string, args: any): Promise<ToolResult>
     case 'pipeline_read': return pipelineRead(emp, args)
     case 'release_target_set': return releaseTargetSet(emp, args)
     case 'request_credential': return requestCredential(emp, args)
+    case 'cred_create': return credCreate(run, emp, args)
     case 'build_info': case 'build_set': case 'build_generate': case 'build_try': case 'build_status': return buildTool(name, emp, args)
   }
   return fail(`没有这个工具：${name}`)
@@ -765,7 +768,7 @@ async function credentialManage(run: Run, emp: Employee, a: { action?: string; c
     if ((a.action === 'grant') === !!has) return ok(has ? `「${e.name}」已经能用「${c.name}」` : `「${e.name}」本来就不能用「${c.name}」`)
     return gated(run, emp, { lvl: a.action === 'grant' ? 'owner' : 'write', title: a.action === 'grant' ? `让「${e.name}」能用凭证「${c.name}」` : `不让「${e.name}」再用凭证「${c.name}」`, detail: `${c.group} · ${c.kind}（值员工看不到，只是能用）` }, (v) => callApi('PUT', `/api/employees/${e.id}`, { creds }, v))
   }
-  if (a.action === 'delete') return gated(run, emp, { lvl: 'owner', title: `删掉凭证「${c.name}」`, detail: `${c.group} · ${c.kind}；用它的服务器 / 库 / 仓库会连不上` }, (v) => callApi('DELETE', `/api/credentials/${c.id}`, undefined, v))
+  if (a.action === 'delete') return gated(run, emp, { lvl: 'owner', title: `删掉凭证「${c.name}」`, detail: `${c.group} · ${c.kind}；用它的服务器 / 库 / 仓库会连不上${c.meta?.derived === 'db' ? `；库里的账号 ${c.user} 一起删掉（库和数据不动）` : c.meta?.derived === 'ssh' ? '；目标机上的公钥一起摘掉' : c.meta?.derived === 'deploy' ? '；仓库上的部署密钥一起摘掉' : ''}` }, (v) => callApi('DELETE', `/api/credentials/${c.id}${['db', 'ssh', 'deploy'].includes(c.meta?.derived ?? '') ? '?cleanup=1' : ''}`, undefined, v))
   return fail('action：rename / grant / revoke / delete（要新的凭证用 request_credential）')
 }
 function auditSearch(a: { q?: string; who?: string; limit?: number }): ToolResult {
@@ -1324,6 +1327,71 @@ function findAndroidCert(emp: Employee, key: string): Credential | string {
   if (!any) return `没有叫「${key}」的签名证书（你能用的安卓证书：${list}）`
   if (certType(any.id) !== 'android') return `「${any.name}」是${CERT_TYPES[certType(any.id)]}，不能签安卓包（你能用的安卓证书：${list}）`
   return credBlock(emp, any.id, '签名') || any
+}
+
+async function credCreate(run: Run, emp: Employee, a: { action?: string; server?: string; write?: boolean; alias?: string; cn?: string; admin?: string; db?: string; user?: string; access?: string; name?: string; length?: number; note?: string; project?: string; credential?: string; why?: string }): Promise<ToolResult> {
+  if (emp.approval === 'plan') return fail('现在是「只看不改」')
+  const ws = a.project ? findWs(a.project) : emp.workspace ? get<Workspace>('workspaces', emp.workspace) : undefined
+  if (a.action === 'secret') {
+    const r = await callApi('POST', '/api/credentials/derive', { type: 'secret', name: a.name, length: a.length, note: a.note, by: emp.id, ws: ws?.id }, false)
+    if (!r.ok) return fail(r.msg)
+    return ok(`已生成随机密钥并存好：「${(r.data as Credential).name}」，已经开给你。用的时候写 {{secret:${(r.data as Credential).name}}}（比如 file_write 写 .env），值你看不到。`)
+  }
+  if (a.action === 'db') {
+    const admin = findCred(a.admin)
+    if (!admin) return fail('没有这个管理员库账号（list_credentials 看你能用的）')
+    const blocked = credBlock(emp, admin.id, `管理员库账号「${admin.name}」`)
+    if (blocked) return fail(blocked)
+    const db = String(a.db ?? '').trim()
+    const user = String(a.user ?? '').trim() || db
+    const access = a.access === 'ro' ? 'ro' : 'rw'
+    let plan: Awaited<ReturnType<typeof derived.planDb>>
+    try { plan = await derived.planDb({ admin, db, user, access }) } catch (e) { return fail((e as Error).message) }
+    const preview = derived.showSql(Object.values(derived.dbSql(plan.ds.kind, db, user, 'OPEROPW', access, plan.dbExists)).flat(), 'OPEROPW')
+    // 生产实例、或者审核方式不是「自动」：先给主人看要执行的语句（密码打码）
+    if (isProtected(plan.ds) || emp.approval !== 'auto') {
+      const yes = await confirmCard(run, emp, { title: `在「${admin.name}」上${plan.dbExists ? '' : `建库 ${db}、`}建账号 ${user}（${access === 'rw' ? '只能读写这个库' : '只读这个库'}）`, detail: preview, why: String(a.why ?? ''), danger: isProtected(plan.ds), note: '密码由 Opero 随机生成、直接存进保险箱，员工看不到；建好的账号存成新的数据库凭证、开给这个员工' })
+      if (!yes) return fail('主人没同意')
+    }
+    const r = await callApi('POST', '/api/credentials/derive', { type: 'db', parent: admin.id, db, user, access, name: a.name, by: emp.id, ws: ws?.id }, true)
+    if (!r.ok) return fail(r.msg)
+    const c = r.data as Credential
+    return ok(`已建好：${plan.dbExists ? `库 ${db} 本来就有，` : `库 ${db}、`}账号 ${user}（${access === 'rw' ? '读写这个库' : '只读'}）。存成凭证「${c.name}」，已经开给你${c.test ? `，测试连接${c.test.ok ? '通过' : `没通过：${c.test.msg}`}` : ''}。\n写配置用 {{secret:${c.name}}} 填密码（地址 ${c.meta?.host}:${c.meta?.port}，库 ${db}，用户 ${user}）；查库用 db_query database=${c.name}。`)
+  }
+  if (a.action === 'ssh') {
+    const sv = findSv(a.server)
+    if (!sv) return fail('没有这台服务器（list_servers 看）')
+    const user = String(a.user ?? '').trim() || sv.user || 'root'
+    return gated(run, emp, { lvl: 'write', title: `给「${sv.name}」的 ${user} 加一把 SSH 公钥`, detail: '私钥由 Opero 生成、存进保险箱，员工看不到；删凭证时公钥一起摘掉', why: String(a.why ?? '') },
+      (v) => callApi('POST', '/api/credentials/derive', { type: 'ssh', server: sv.id, user, name: a.name, by: emp.id, ws: ws?.id }, v))
+      .then((r) => { if (r.isError) return r; const c = JSON.parse(r.text) as Credential; return ok(`已生成并挂好：「${c.name}」（${user}@${sv.ip}:${sv.port ?? 22}）${c.test ? `，测试登录${c.test.ok ? '通过' : `没通过：${c.test.msg}`}` : ''}。要在别的机器上用：file_write 把 {{secret:${c.name}}} 写成私钥文件（权限 600）。`) })
+  }
+  if (a.action === 'deploy_key') {
+    const w = ws
+    if (!w) return fail('哪个项目（project）')
+    const blocked = w.credential ? credBlock(emp, w.credential, `项目「${w.name}」的仓库令牌`) : '这个项目没有仓库令牌'
+    if (blocked) return fail(blocked)
+    return gated(run, emp, { lvl: a.write ? 'owner' : 'write', title: `给仓库「${w.name}」加一个${a.write ? '能推送' : '只读'}的部署密钥`, detail: `${w.repo}；私钥存进保险箱，员工看不到；删凭证时从仓库上摘掉`, why: String(a.why ?? '') },
+      (v) => callApi('POST', '/api/credentials/derive', { type: 'deploy', ws: w.id, write: !!a.write, name: a.name, by: emp.id }, v))
+      .then((r) => { if (r.isError) return r; const c = JSON.parse(r.text) as Credential; return ok(`已挂到仓库：「${c.name}」（${a.write ? '能推送' : '只读'}）。服务器上用：file_write 把 {{secret:${c.name}}} 写成私钥文件（600），git clone ${c.meta?.sshUrl}（GIT_SSH_COMMAND="ssh -i <私钥文件> -o IdentitiesOnly=yes"）。`) })
+  }
+  if (a.action === 'android_keystore') {
+    const r = await callApi('POST', '/api/credentials/derive', { type: 'android', name: a.name, alias: a.alias, cn: a.cn, by: emp.id, ws: ws?.id }, false)
+    if (!r.ok) return fail(r.msg)
+    const c = r.data as Credential
+    return ok(`已生成安卓签名证书「${c.name}」（${c.test?.msg ?? ''}），已经开给你：建发布目标时 release_target_set sign=${c.name}。这把证书以后不能换（换了已装的手机装不上新版本），Opero 加密存着；主人想另外备份可以在「凭证」里查看。`)
+  }
+  if (a.action === 'rotate') {
+    const c = findCred(a.credential)
+    if (!c) return fail('没有这个凭证')
+    if (!c.meta?.derived) return fail('这个凭证不是 Opero 开的，换不了：要换就请主人到「凭证」里改')
+    const blocked = credBlock(emp, c.id, `凭证「${c.name}」`)
+    if (blocked) return fail(blocked)
+    const prod = /生产|正式|prod/i.test(c.env)
+    return gated(run, emp, { lvl: prod ? 'owner' : 'write', title: `换「${c.name}」的${c.meta.derived === 'db' ? '密码（库里一起改）' : c.meta.derived === 'ssh' || c.meta.derived === 'deploy' ? '密钥（远端一起换）' : '值'}`, detail: '换完之前用旧值的地方（.env、服务）要马上改成新的，不然会连不上', why: String(a.why ?? '') },
+      (v) => callApi('POST', `/api/credentials/${c.id}/rotate`, { by: emp.name }, v)).then((r) => r.isError ? r : ok(`已换好「${c.name}」。用到它的配置重新写一遍（{{secret:${c.name}}}）再重启服务。`))
+  }
+  return fail('action：db / secret / rotate')
 }
 
 function requestCredential(emp: Employee, a: { group?: string; kind?: string; why?: string; perms?: string }): ToolResult {
