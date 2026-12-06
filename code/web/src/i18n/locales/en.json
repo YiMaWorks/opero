@@ -5381,5 +5381,7 @@
 "都加密存在一个凭证里；员工用其中一样写 {{secret:名字.{0}}}，看不到值。":"All are stored encrypted in one credential; employees use any one of them by writing {{secret:name.{0}}} and never see the value.",
 "；代码上传密钥不像私钥文件的内容（-----BEGIN … PRIVATE KEY-----）":"; the code upload key does not look like the contents of a private key file (-----BEGIN … PRIVATE KEY-----)",
 "；代码上传密钥格式对（能不能上传要等真传一次，白名单要有编译机的 IP）":"; the code upload key format is valid (whether uploading works is only known after a real upload; the whitelist must include the build machine's IP)",
-"；没填代码上传密钥（只能登录，不能自动上传代码）":"; no code upload key set (can only log in, not upload code automatically)"
-}
+"；没填代码上传密钥（只能登录，不能自动上传代码）":"; no code upload key set (can only log in, not upload code automatically)",
+"Enter 发送 · Shift + Enter 换行":"Enter to send · Shift + Enter for a new line",
+"回车换行，点「发送」才发":"Enter adds a new line; tap \"Send\" to send",
+"截图粘贴 / 图片拖进来都会先裁剪再发":"Pasted screenshots / dropped images are cropped first"}

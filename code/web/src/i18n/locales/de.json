@@ -5381,5 +5381,7 @@
 "都加密存在一个凭证里；员工用其中一样写 {{secret:名字.{0}}}，看不到值。":"Alle werden verschlüsselt in einem Zugangsdatensatz gespeichert; Mitarbeiter nutzen eines davon mit {{secret:Name.{0}}} und sehen den Wert nie.",
 "；代码上传密钥不像私钥文件的内容（-----BEGIN … PRIVATE KEY-----）":"; der Code-Upload-Schlüssel sieht nicht wie der Inhalt einer privaten Schlüsseldatei aus (-----BEGIN … PRIVATE KEY-----)",
 "；代码上传密钥格式对（能不能上传要等真传一次，白名单要有编译机的 IP）":"; das Format des Code-Upload-Schlüssels ist korrekt (ob der Upload klappt, zeigt sich erst bei einem echten Upload; die Whitelist muss die IP des Build-Rechners enthalten)",
-"；没填代码上传密钥（只能登录，不能自动上传代码）":"; kein Code-Upload-Schlüssel angegeben (nur Login möglich, kein automatischer Code-Upload)"
-}
+"；没填代码上传密钥（只能登录，不能自动上传代码）":"; kein Code-Upload-Schlüssel angegeben (nur Login möglich, kein automatischer Code-Upload)",
+"Enter 发送 · Shift + Enter 换行":"Enter zum Senden · Shift + Enter für neue Zeile",
+"回车换行，点「发送」才发":"Enter macht eine neue Zeile; zum Senden „Senden“ tippen",
+"截图粘贴 / 图片拖进来都会先裁剪再发":"Eingefügte Screenshots / hereingezogene Bilder werden erst zugeschnitten"}

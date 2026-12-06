@@ -85,6 +85,7 @@ export const isPendingCard = (m: Message) => !!m.card && m.card.state === 'open'
 export const dismissOf = (c: NonNullable<Message['card']>) => c.actions.find((a) => a.id === 'later') ?? c.actions.find((a) => a.id === 'deny') ?? c.actions.find((a) => a.id === 'ignore') ?? { id: 'later', label: '以后再说', style: 'ghost' as const }
 
 export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile, onSearch, onSettings, onMore }: Props) {
+  const touchKb = mobile || (typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches && !window.matchMedia('(pointer: fine)').matches)
   const emp = useStore((s) => s.employees.find((e) => e.id === session.employee))
   const raw = useStore((s) => s.messages[session.id] ?? EMPTY)
   // 「正在输入」气泡（这一轮开始时建的）永远放在最下面；空的系统行不显示
@@ -538,12 +539,14 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
               {LIVE && canDictate() && <button className={'icon-btn boxed' + (listening ? ' on' : '')} onClick={talk} aria-label="说话" title={listening ? '在听…' : '说话转文字'}><IconMic /></button>}
               <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2}
                 onPaste={onPaste} onCompositionEnd={onComposeEnd}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !imeEnter(e)) { e.preventDefault(); send() } }}
+                // 手机 / 触屏键盘：回车就是换行（发送只认按钮），免得想换行时把半句话发出去；电脑上 Enter 发送、Shift + Enter 换行
+                enterKeyHint={touchKb ? 'enter' : 'send'}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !touchKb && !imeEnter(e)) { e.preventDefault(); send() } }}
                 placeholder={session.working ? (codex ? `「${emp.name}」在干活，这时发的话会排队…` : `「${emp.name}」在干活，这时发的话会插进去…`) : `跟「${emp.name}」说点什么…`} />
               {LIVE && session.working && !codex && <button className="btn default" disabled={sending || !canSend} onClick={() => send('queue')} title="等这一轮做完再发（图片、文件一起）">排队</button>}
               <button className="btn primary" onClick={() => send()} disabled={sending || !(LIVE ? canSend : text.trim())}><IconSend />{LIVE && session.working ? (codex ? '排队' : '插话') : '发送'}</button>
             </div>
-            <span className="composer-hint">Enter 发送 · Shift + Enter 换行 · 截图粘贴 / 图片拖进来都会先裁剪再发{session.working ? (LIVE ? (codex ? ' · 在干活时发的话会排队，做完按顺序发' : ' · 回车 = 插话；点「排队」= 这一轮做完再发（附件一起）') : ' · 在干活时发的话会插进去') : ''}</span>
+            <span className="composer-hint">{touchKb ? '回车换行，点「发送」才发' : 'Enter 发送 · Shift + Enter 换行'}{' · '}截图粘贴 / 图片拖进来都会先裁剪再发{session.working ? (LIVE ? (codex ? ' · 在干活时发的话会排队，做完按顺序发' : ' · 回车 = 插话；点「排队」= 这一轮做完再发（附件一起）') : ' · 在干活时发的话会插进去') : ''}</span>
           </>
         )}
       </footer>
