@@ -10,7 +10,7 @@ import * as hub from './notifyhub.ts'
 import { notifySafe } from './notifyhub.ts'
 import { bad, baseUrl, HttpError, isHttps, route, saveBody, type Ctx } from './http.ts'
 import * as auth from './auth.ts'
-import { addMsg, audit, delMsg, getMsg, historyOf, listAudit, listMessages, patchMsg, patchSession, rotateSession, sessionFor, syncWaiting, system, usage, usageDetail } from './chat.ts'
+import { addMsg, audit, delMsg, empSays, getMsg, historyOf, listAudit, listMessages, patchMsg, patchSession, rotateSession, sessionFor, syncWaiting, system, usage, usageDetail } from './chat.ts'
 import * as runner from './runner.ts'
 import { callTool, fmtSize, prCard, TOOLS, type ToolResult } from './tools.ts'
 import * as prs from './prs.ts'
@@ -730,7 +730,18 @@ route('POST', '/api/setup/employees', (c) => {
     const creds = all<Credential>('credentials').filter((x) => x.aiAllowed && (p.credGroups ?? []).includes(x.group)).map((x) => x.id)
     // 预设的名字（管家、运维…）当职位，名字起个人名
     const name = randomName(undefined, [...all<Employee>('employees').map((e) => e.name), ...made.map((e) => e.name)])
-    made.push(createEmployee(cleanEmp({ ...p, id: k, role: p.name, name, avatar: name.slice(0, 1), executor, model: runner.kindOf(executor) === 'claude' ? model : runner.kindOf(executor) === 'qwen' ? runner.QWEN_MODEL : '执行器默认', creds })))
+    const e = createEmployee(cleanEmp({ ...p, id: k, role: p.name, name, avatar: name.slice(0, 1), executor, model: runner.kindOf(executor) === 'claude' ? model : runner.kindOf(executor) === 'qwen' ? runner.QWEN_MODEL : '执行器默认', creds }), k !== 'steward')
+    made.push(e)
+    // Opero 管家：一上来先问主人这套 Opero 打算怎么用（直接二开 / 跟着开源同步），点了答案会发给它
+    if (k === 'steward') {
+      empSays(e.id, { kind: 'text', text: `我是「${e.name}」，管这套 Opero：设置、员工、凭证，也能帮你改 Opero 自己的代码。\n\nOpero 来自开源项目 https://github.com/yimaworks/opero 。你部署的这一套就是你自己的：不需要、也不会一直去同步开源仓库。先确认一件事——` }, `我是「${e.name}」`)
+      const card: Card = {
+        id: uid('c'), type: 'ask', v: 1, state: 'open', level: 'info',
+        data: { title: '这套 Opero 你打算怎么用？', options: ['直接二开（推荐）：代码就是我的，按我的需求改；要升级或参考新功能时再说', '跟着开源版本同步：不改代码，用 opero update 升级到新版本'], recommend: 0 },
+        actions: [{ id: 'ok', label: '就这样', style: 'primary' }, { id: 'later', label: '以后再说', style: 'ghost' }],
+      }
+      empSays(e.id, { kind: 'card', card }, '要你选：这套 Opero 你打算怎么用？', true)
+    }
   }
   return made
 })

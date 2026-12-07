@@ -218,7 +218,7 @@ Opero runs on **your own server**, because employees need a machine to work on.
    curl -fsSL https://raw.githubusercontent.com/yimaworks/opero/main/code/server/scripts/install.sh | sudo bash
    ```
    Or, from a clone of this repository: `sudo bash code/server/scripts/install.sh`. See [INSTALL.md](INSTALL.md). Add `--cn` to download Node and npm packages from mirrors in China.
-3. Open `http://<server-ip>:7300`, create the owner account, and follow the setup wizard: it installs and signs in an AI executor with buttons, then creates your first employees.
+3. Open `http://<server-ip>:7300`, create the owner account, and follow the setup wizard: it installs and signs in an AI executor with buttons, then creates one employee, the **Opero steward**, who runs this Opero for you. It first asks whether you will customize the code directly (default — the deployed copy is yours) or stay on the open-source releases; it never syncs with upstream on its own. Ask it for more employees whenever you need them.
 
 What the installer sets up:
 

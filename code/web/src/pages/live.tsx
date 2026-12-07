@@ -188,14 +188,6 @@ export function ExecutorsPage({ params, nav }: PageProps) {
 }
 
 // ======================= 开机向导 =======================
-const PRESETS: { key: string; name: string; desc: string }[] = [
-  { key: 'butler', name: '系统管家', desc: '管 Opero 本身：怎么设置、整理知识库、转派' },
-  { key: 'dev', name: '开发', desc: '在项目里改代码、提交、推送' },
-  { key: 'ops', name: '运维', desc: '看服务器、查问题；改之前先问你' },
-  { key: 'logwatch', name: '日志值班', desc: '配个触发器定时巡检日志，有问题发卡片' },
-  { key: 'inbox', name: '消息助理', desc: '看邮件和 Slack，告诉你哪些要你看，写回复建议（不替你发）' },
-]
-
 export function LiveSetup() {
   const me = useStore((s) => s.me)
   const emps = useStore((s) => s.employees)
@@ -205,16 +197,20 @@ export function LiveSetup() {
   // 顺序：① 账号 → ② Agent（这台服务器）→ ③ 让 Agent 装好、登录 AI 执行器 → ④ 建员工
   const [step, setStep] = useState(1)
   const [exec, setExec] = useState('Claude Code')
-  const [picked, setPicked] = useState<string[]>(['butler', 'dev', 'ops'])
   const [busy, setBusy] = useState(false)
   const ready = !!info && (({ installed, loggedIn }) => !!installed && loggedIn)(execState(info, execKind(exec)))
   const make = async () => {
     setBusy(true)
-    const r = await call('POST', '/api/setup/employees', { presets: picked.filter((k) => !emps.some((e) => e.id === k)), executor: exec, model: modelsFor(exec)[0] })
+    // 只建一个：管这套 Opero 的员工（别的员工以后要了让它建）
+    const r = emps.some((e) => e.id === 'steward') ? true : await call('POST', '/api/setup/employees', { presets: ['steward'], executor: exec, model: modelsFor(exec)[0] })
     setBusy(false)
     if (r) setStep(4)
   }
-  const finish = async () => { await call('POST', '/api/setup/done'); await boot() }
+  // 跳过也至少留一个 Opero 管家（没有员工就没人可聊）
+  const finish = async () => {
+    if (!getState().employees.length) await call('POST', '/api/setup/employees', { presets: ['steward'], executor: exec, model: modelsFor(exec)[0] })
+    await call('POST', '/api/setup/done'); await boot()
+  }
   return (
     <div className="onboard">
       <header className="onboard-head">
@@ -222,12 +218,12 @@ export function LiveSetup() {
         <button className="btn ghost sm" onClick={finish}>跳过</button>
       </header>
       <div className="onboard-steps">
-        {['你的账号', '服务器 Agent', '接 AI 执行器', '建员工'].map((s, i) => (
+        {['你的账号', '服务器 Agent', '接 AI 执行器', '建 Opero 管家'].map((s, i) => (
           <span key={s} className={'ostep' + (i < step ? ' done' : i === step ? ' on' : '')}>{i < step ? '✓' : i + 1} {s}</span>
         ))}
       </div>
       <div className="onboard-body">
-        <Bot>欢迎！跟着点三步就能和 AI 员工聊天：确认服务器上的 Agent → 让 Agent 装好并登录 Claude Code → 建几个员工。全程点按钮，不用敲命令。</Bot>
+        <Bot>欢迎！跟着点三步就能和 AI 员工聊天：确认服务器上的 Agent → 让 Agent 装好并登录 AI 执行器 → 建一个管这套 Opero 的员工。全程点按钮，不用敲命令。</Bot>
         <Done title="① 你的账号" text={`${me.name || '主人'} · ${me.email}。这套 Opero 只有你一个人用。`} />
 
         {step === 1 && (
@@ -264,22 +260,20 @@ export function LiveSetup() {
         {step > 2 && <Done title="③ 接 AI 执行器" text={ready ? `${exec} 已装好、已登录（以后在「我 → AI 执行器」改）` : '先跳过了：员工要干活前，去「我 → AI 执行器」装好并登录'} />}
 
         {step === 3 && (
-          <StepCard title="④ 建几个员工" desc="每个员工是一个会话，有自己的角色；名字、职责以后都能改。">
-            <Field label="它们用哪个执行器"><ExecPicker value={exec} onChange={setExec} info={info} /></Field>
-            <div className="sheet-list">
-              {PRESETS.map((p) => (
-                <button key={p.key} className={'radio-row' + (picked.includes(p.key) ? ' on' : '')} onClick={() => setPicked((x) => (x.includes(p.key) ? x.filter((y) => y !== p.key) : [...x, p.key]))}>
-                  <i className="radio" /><span><b>{p.name}</b><small>{p.desc}</small></span>
-                </button>
-              ))}
-            </div>
-            <div className="row-actions"><button className="btn primary" disabled={busy || !picked.length} onClick={make}>{busy ? '建中…' : `建好这 ${picked.length} 个`}</button></div>
+          <StepCard title="④ 建一个 Opero 管家" desc="先只建一个员工：它管这套 Opero——设置、接服务器和代码仓库、建别的员工，也能改 Opero 自己的代码。">
+            <Field label="它用哪个执行器"><ExecPicker value={exec} onChange={setExec} info={info} /></Field>
+            <ul className="onboard-list">
+              <li>Opero 来自开源项目 <a href="https://github.com/yimaworks/opero" target="_blank" rel="noreferrer">github.com/yimaworks/opero</a>；你部署的这一套就是你自己的，不会一直去同步开源仓库。</li>
+              <li>建好后它会先问你：<b>直接二开</b>（推荐：代码就是你的，按你的需求改）还是<b>跟着开源版本同步</b>（不改代码，用 opero update 升级）。</li>
+              <li>以后要开发某个项目、运维、日志值班这些员工，跟它说一声，它帮你建。</li>
+            </ul>
+            <div className="row-actions"><button className="btn primary" disabled={busy} onClick={make}>{busy ? '建中…' : '建好它'}</button></div>
           </StepCard>
         )}
         {step >= 4 && (
           <>
-            <Done title="④ 建员工" text={`建好了：${emps.map((e) => e.name).join('、')}`} />
-            <Bot>都好了 🎉 接下来可以在「应用」里接服务器、数据库、代码仓库，员工就能替你去查、去做。</Bot>
+            <Done title="④ 建 Opero 管家" text={`建好了：${emps.map((e) => e.name).join('、')}`} />
+            <Bot>都好了 🎉 进去后先回答 Opero 管家的问题（直接二开还是跟着开源同步）；接服务器、数据库、代码仓库、建别的员工，都可以直接跟它说。</Bot>
             <div className="row-actions center"><button className="btn primary lg" onClick={finish}>进入 Opero</button></div>
           </>
         )}

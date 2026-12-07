@@ -114,14 +114,18 @@ function ImageEditor({ file, opts, left, onCancel, onDone }: { file: File; opts:
 
   // 预览和输出大小：拖动时不要每一帧都算
   const timer = useRef<number | undefined>(undefined)
-  const latest = useRef({ maxSize, adj, outType, quality })
-  latest.current = { maxSize, adj, outType, quality }
+  const latest = useRef({ maxSize, adj, outType, quality, tab: 'crop' as string })
+  latest.current = { maxSize, adj, outType, quality, tab }
   const schedule = useCallback(() => {
     clearTimeout(timer.current)
     timer.current = window.setTimeout(async () => {
       const cr = crRef.current
       if (!cr) return
       const L = latest.current
+      // 输出尺寸按裁剪框算就行（便宜）；真的画一遍、压一遍看多大只在「输出」页做——手机上大图每动一下都整张重压会很卡
+      const d = cr.getData(true)
+      const k = Math.min(1, (L.maxSize || 8192) / Math.max(1, d.width, d.height))
+      if (L.tab !== 'out') { setInfo((x) => ({ w: Math.max(1, Math.round(d.width * k)), h: Math.max(1, Math.round(d.height * k)), size: x?.size ?? 0 })); return }
       const cv = render(cr, L.maxSize, L.adj, L.outType === 'image/jpeg' ? '#fff' : undefined)
       if (!cv) return
       const b = await toBlob(cv, L.outType, L.quality)
@@ -133,7 +137,7 @@ function ImageEditor({ file, opts, left, onCancel, onDone }: { file: File; opts:
       setInfo({ w: cv.width, h: cv.height, size: b?.size ?? 0 })
     }, 180)
   }, [])
-  useEffect(() => { schedule() }, [maxSize, adj, format, quality, schedule])
+  useEffect(() => { schedule() }, [maxSize, adj, format, quality, tab, schedule])
   useEffect(() => () => clearTimeout(timer.current), [])
 
   useEffect(() => {
@@ -271,7 +275,7 @@ function ImageEditor({ file, opts, left, onCancel, onDone }: { file: File; opts:
         <footer className="imged-foot">
           {opts.allowOriginal !== false && <button className="btn default" onClick={() => onDone(file)} title={isGif ? '保留动画' : '不裁剪，直接用'}>用原图</button>}
           <span className="grow" />
-          {info && <span className="imged-out mono">输出 {info.w} × {info.h} · {extOf(outType).toUpperCase()} · ≈ {fmtBytes(info.size)}</span>}
+          {info && <span className="imged-out mono">输出 {info.w} × {info.h} · {extOf(outType).toUpperCase()}{info.size ? ` · ≈ ${fmtBytes(info.size)}` : ''}</span>}
           <button className="btn default" onClick={onCancel}>取消</button>
           <button className="btn primary" disabled={busy} onClick={done}>{busy ? '处理中…' : opts.okText ?? '完成'}</button>
         </footer>

@@ -1,7 +1,7 @@
 // 聊天：顶栏 · 消息 · 「在做什么」+ 停止 · 底部菜单 · 输入（文字 / 按住说话 / 附件）
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Card, CardAction, Message, Session } from '../types'
-import { append, compactContext, empName, getState, now, patchSession, removeMsg, sessionFor, setSettings, toast, newTopic, restartWork, saveFlowFromChat, sendFile, sendMessage, setWork, stopWorking, switchWork, toggleMute, togglePin, useStore } from '../store'
+import { append, compactContext, set, empName, getState, now, patchSession, removeMsg, sessionFor, setSettings, toast, newTopic, restartWork, saveFlowFromChat, sendFile, sendMessage, setWork, stopWorking, switchWork, toggleMute, togglePin, useStore } from '../store'
 import { APPROVALS, EFFORTS, approvalShort, effortLabel, modelsFor } from '../work'
 import { Markdown } from './Markdown'
 import { editImage, fileToDataUrl, imageSize, pickImages } from './ImageEditor'
@@ -122,7 +122,15 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
   const fallback = useStore((s) => s.settings.fallback)
   const listRef = useRef<HTMLDivElement>(null)
   const stuck = useRef(true)
+  const mInput = useRef<HTMLTextAreaElement>(null)
   const [text, setText] = useState(() => loadDrafts()[session.id] ?? '')
+  // 手机多行输入框跟着内容长高（最多 6 行，再多就在框里滚）
+  useEffect(() => {
+    const el = mInput.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 6 * 22 + 22)}px`
+  }, [text])
   useEffect(() => saveDraft(session.id, text), [session.id, text])
   const [voice, setVoice] = useState(mobile && !LIVE) // 语音转文字还没接：真的一套默认打字
   const [sheet, setSheet] = useState<null | 'attach' | 'work' | 'menus' | 'attachD' | 'phrases'>(null)
@@ -249,20 +257,37 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
     setPend((p) => [...p, { key, name, image, preview, busy: true }])
     const r = await upload(session.id, blob, name, { w, h })
     setPend((p) => p.map((x) => (x.key !== key ? x : r?.att ? { ...x, busy: false, att: r.att } : { ...x, busy: false, err: '传失败了' })))
+    return { key, att: r?.att }
   }
   const dropPending = (key: string) => {
     const x = pend.find((p) => p.key === key)
     if (x?.att) call('DELETE', `/api/sessions/${session.id}/files/${encodeURIComponent(x.att.id)}`)
     setPend((p) => p.filter((y) => y.key !== key))
   }
-  // 发图片：先过图片编辑器（裁剪 / 旋转 / 调色 / 压缩），一次选多张就一张张来；发文件不编辑
+  // 发图片：先过图片编辑器（裁剪 / 旋转 / 调色 / 压缩），一次选多张就一张张来；发文件不编辑。
+  // 编辑器上点的是「发送」：图片马上出现在聊天里（半透明 + 转圈），后台传完就发出去，不用再点一次发送；输入框里写了一半的字不动
   const sendImages = async (files: File[]) => {
-    for (const f of files) {
-      const url = await fileToDataUrl(f)
-      const { w, h } = await imageSize(url)
-      if (LIVE) addPending(f, f.name, true, url, w, h)
-      else sendFile(session.id, f.name, true, { size: f.size, url, w, h })
+    if (!files.length) return
+    if (!LIVE) {
+      for (const f of files) { const url = await fileToDataUrl(f); const { w, h } = await imageSize(url); sendFile(session.id, f.name, true, { size: f.size, url, w, h }) }
+      return
     }
+    toBottom()
+    const items = await Promise.all(files.map(async (f) => {
+      const url = URL.createObjectURL(f) // 预览用 blob 地址，不转 base64（大图在手机上转一次要好几百毫秒）
+      const { w, h } = await imageSize(url)
+      const tmp = `tmp-${Math.random().toString(36).slice(2)}`
+      append(session.id, { id: tmp, from: 'me', kind: 'file', spinning: true, file: { name: f.name, size: `${Math.max(1, Math.round(f.size / 1024))} KB`, ext: f.name.split('.').pop() ?? 'jpg', image: true, url, w, h } })
+      return { f, w, h, tmp }
+    }))
+    const ups = await Promise.all(items.map((x) => upload(session.id, x.f, x.f.name, { w: x.w, h: x.h }).then((r) => ({ ...x, att: r?.att }))))
+    const ok = ups.filter((x) => x.att)
+    const r = ok.length ? await call<{ queued?: { id: string } }>('POST', `/api/sessions/${session.id}/messages`, { text: '', files: ok.map((x) => ({ id: x.att!.id, w: x.att!.w, h: x.att!.h })), mode: 'auto' }) : null
+    // 真的消息经实时推送回来；本地占位的去掉（没发出去的留着标「没发出去」）
+    const gone = new Set((r ? ok : []).map((x) => x.tmp))
+    set((st) => ({ messages: { ...st.messages, [session.id]: (st.messages[session.id] ?? []).filter((m) => !gone.has(m.id)).map((m) => (items.some((x) => x.tmp === m.id) ? { ...m, spinning: false, text: '没发出去' } : m)) } }))
+    if (!r || ok.length < items.length) toast('有图片没发出去：网络不好的话等一下再发')
+    else if (r.queued) toast('已排队：这一轮做完按顺序发')
   }
   const attach = async (kind: string) => {
     setSheet(null)
@@ -274,7 +299,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
       input.click()
       return
     }
-    sendImages(await pickImages({ multiple: kind !== '拍照', capture: kind === '拍照', title: kind === '截图' ? '编辑截图' : '编辑图片', okText: '发送' }))
+    sendImages(await pickImages({ multiple: kind !== '拍照', capture: kind === '拍照', title: kind === '截图' ? '编辑截图' : '编辑图片', okText: '发送', maxSize: 1600 }))
   }
   // 电脑上直接粘贴截图：也先过编辑器
   const onPaste = async (e: React.ClipboardEvent) => {
@@ -282,7 +307,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
     if (!imgs.length) return
     e.preventDefault()
     const out: File[] = []
-    for (const f of imgs) { const r = await editImage(f, { title: '编辑截图', okText: '发送' }); if (r) out.push(r) }
+    for (const f of imgs) { const r = await editImage(f, { title: '编辑截图', okText: '发送', maxSize: 1600 }); if (r) out.push(r) }
     sendImages(out)
   }
 
@@ -299,7 +324,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
         const imgs = files.filter((f) => f.type.startsWith('image/'))
         for (const f of files.filter((x) => !x.type.startsWith('image/'))) { if (LIVE) addPending(f, f.name, false); else sendFile(session.id, f.name, false, { size: f.size }, f) }
         const out: File[] = []
-        for (const f of imgs) { const r = await editImage(f, { title: '编辑图片', okText: '发送' }); if (r) out.push(r) }
+        for (const f of imgs) { const r = await editImage(f, { title: '编辑图片', okText: '发送', maxSize: 1600 }); if (r) out.push(r) }
         if (out.length) sendImages(out)
       }}>
       {dragging && <div className="drop-hint">松开就发：图片先裁剪，文件跟着下一句话一起发</div>}
@@ -500,8 +525,9 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
                   {rec ? '松开 发送' : '按住 说话'}
                 </button>
               ) : (
-                <input value={text} onChange={(e) => setText(e.target.value)} onCompositionEnd={onComposeEnd} onKeyDown={(e) => { if (e.key === 'Enter' && !imeEnter(e)) send() }}
-                  placeholder={session.working ? (codex ? '在干活，这时发 = 排队' : '在干活，这时发 = 插话') : `跟「${emp.name}」说点什么`} enterKeyHint="send" />
+                // 手机：多行输入框，回车就是换行（发送只认右边的按钮）；跟着内容长高，最多 6 行
+                <textarea ref={mInput} rows={1} value={text} onChange={(e) => setText(e.target.value)} onCompositionEnd={onComposeEnd} enterKeyHint="enter"
+                  placeholder={session.working ? (codex ? '在干活，这时发 = 排队' : '在干活，这时发 = 插话') : `跟「${emp.name}」说点什么`} />
               )}
               {!voice && (text.trim() || (LIVE && readyAtts.length > 0))
                 ? (
@@ -721,7 +747,7 @@ function MessageView({ m, flash, foot, owner, showTime, onCardAction, onMenu, on
     onTouchMove: () => { if (press.current) clearTimeout(press.current) },
   }
   const body = me
-    ? (m.kind === 'file' && m.file ? <div {...hold}><FileBubble f={m.file} onOpen={onOpen} /></div> : <div className="bubble me" data-no-i18n={LIVE ? '' : undefined} {...hold}>{m.text}</div>)
+    ? (m.kind === 'file' && m.file ? <div {...hold} className={m.spinning ? 'img-sending' : m.id.startsWith('tmp-') ? 'img-failed' : undefined}><FileBubble f={m.file} onOpen={onOpen} />{m.spinning && <i className="spinner" />}{!m.spinning && m.id.startsWith('tmp-') && <small>没发出去</small>}</div> : <div className="bubble me" data-no-i18n={LIVE ? '' : undefined} {...hold}>{m.text}</div>)
     : (
       <>
         {m.kind === 'text' && <div className="bubble" data-no-i18n={LIVE && m.from !== 'system' ? '' : undefined} {...hold}><Markdown text={m.text ?? ''} /></div>}

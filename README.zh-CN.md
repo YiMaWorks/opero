@@ -218,7 +218,7 @@ Opero 装在**你自己的服务器**上，因为员工要有台机器干活。
    curl -fsSL https://raw.githubusercontent.com/yimaworks/opero/main/code/server/scripts/install.sh | sudo bash
    ```
    或者在本仓库里：`sudo bash code/server/scripts/install.sh`。详见 [INSTALL.md](INSTALL.md)。加 `--cn` 从国内镜像下 Node 和 npm 包。
-3. 打开 `http://<服务器 IP>:7300`，建主人账号，跟着开机向导走：点按钮装好、登录一个 AI 执行器，再建第一批员工。
+3. 打开 `http://<服务器 IP>:7300`，建主人账号，跟着开机向导走：点按钮装好、登录一个 AI 执行器，再建一个员工——**Opero 管家**，管这套 Opero。它会先问你：直接二开（默认，部署的这一套就是你的）还是跟着开源版本同步；它不会自己去同步开源仓库。要别的员工随时跟它说。
 
 安装程序会建这些：
 
