@@ -29,7 +29,7 @@ export interface CredType {
   user?: { label: string; placeholder?: string; optional?: boolean; def?: string } | 'auto'
   secret: { label: string; placeholder?: string; multiline?: boolean; file?: boolean }
   /** 一个凭证存好几样（微信小程序：AppSecret + 代码上传密钥）：存成 JSON，员工写 {{secret:名字.key}} 用其中一样；有它就不显示上面那一个 secret 框 */
-  parts?: { key: string; label: string; placeholder?: string; multiline?: boolean; file?: boolean; optional?: boolean; hint?: string }[]
+  parts?: { key: string; label: string; placeholder?: string; multiline?: boolean; file?: boolean; optional?: boolean; hint?: string; /** 能「生成一个」：这么多位的随机字母数字（比如微信支付的 APIv3 密钥要自己设 32 位） */ gen?: number }[]
   guide: CredGuide
   /** 能不能「测试连接」 */
   testable?: boolean
@@ -362,6 +362,55 @@ export const CRED_META: CredGroupMeta[] = [
     desc: '收邮件 / Slack、提醒发到 Telegram、企业微信、钉钉、飞书、邮件',
     types: [],
     goto: { page: 'channels', label: '去「消息渠道」接入（每种都有分步说明）' },
+  },
+  {
+    group: '支付',
+    desc: '收款用的商户密钥：微信支付、支付宝…（以后的支付渠道也放这里）。员工写 {{secret:名字.哪一样}} 用，看不到值',
+    types: [
+      {
+        kind: '微信支付', label: '微信支付（APIv3）', testable: true, secret: { label: 'APIv3 密钥' },
+        fields: [
+          { key: 'mchid', label: '商户号', placeholder: '10 位数字' },
+          { key: 'serialNo', label: '商户 API 证书序列号', placeholder: '40 位十六进制', hint: '「API 安全 → API 证书 → 管理证书」里看' },
+          { key: 'appid', label: '关联的 AppID', placeholder: 'wx…', optional: true, hint: '小程序 / 公众号的 AppID，要在商户平台「AppID 账号管理」里关联好' },
+          { key: 'pubKeyId', label: '微信支付公钥 ID', placeholder: 'PUB_KEY_ID_…', optional: true, hint: '新商户用「微信支付公钥」验回调签名；老商户用平台证书的可以不填' },
+        ],
+        parts: [
+          { key: 'apiV3Key', label: 'APIv3 密钥', hint: '32 位，自己设的（解密回调、下载账单用）；点「生成一个」，复制去商户平台设置', gen: 32 },
+          { key: 'privateKey', label: '商户 API 私钥（apiclient_key.pem）', multiline: true, file: true, placeholder: '-----BEGIN PRIVATE KEY-----', hint: '下单、退款时签名用' },
+          { key: 'publicKey', label: '微信支付公钥（可选）', multiline: true, file: true, optional: true, placeholder: '-----BEGIN PUBLIC KEY-----', hint: '验回调签名用（填了公钥 ID 就要填它）' },
+        ],
+        guide: {
+          link: { label: '打开微信支付商户平台', url: 'https://pay.weixin.qq.com/' },
+          steps: [
+            '用超级管理员登录 pay.weixin.qq.com，右上角能看到商户号',
+            '先在下面「APIv3 密钥」点「生成一个」并复制；到「账户中心 → API 安全 → 设置 APIv3 密钥」把它粘贴进去（存在 Opero 里了，不用另外记）',
+            '同一页「申请 API 证书」：按提示用证书工具生成，得到 apiclient_key.pem（私钥），用「从文件读」选它；「管理证书」里复制证书序列号',
+            '同一页「微信支付公钥」（新商户都有）：申请后复制公钥 ID（PUB_KEY_ID_ 开头），下载公钥文件，选进来',
+            '「产品中心 → AppID 账号管理」把小程序 / 公众号关联上；要用的支付产品（比如 JSAPI 支付）要开通',
+            '员工用的时候写 {{secret:凭证名字.apiV3Key}}、{{secret:凭证名字.privateKey}}、{{secret:凭证名字.publicKey}}；商户号、序列号这些员工能看到',
+          ],
+        },
+      },
+      {
+        kind: '支付宝', label: '支付宝开放平台', testable: true, secret: { label: '应用私钥' },
+        fields: [{ key: 'appid', label: 'AppID', placeholder: '2021…（16 位数字）' }],
+        parts: [
+          { key: 'privateKey', label: '应用私钥', multiline: true, file: true, hint: '「支付宝开放平台密钥工具」生成的应用私钥（RSA2）' },
+          { key: 'alipayPublicKey', label: '支付宝公钥（可选）', multiline: true, file: true, optional: true, hint: '验支付宝回调签名用：上传应用公钥后，开放平台给的「支付宝公钥」' },
+        ],
+        guide: {
+          link: { label: '打开支付宝开放平台', url: 'https://open.alipay.com/' },
+          steps: [
+            '登录 open.alipay.com，进「控制台」找到要用的应用，复制 AppID',
+            '「开发设置 → 接口加签方式」选「公钥」：用「支付宝开放平台密钥工具」生成 RSA2 密钥对，把应用公钥上传，得到支付宝公钥',
+            '应用私钥贴到下面（或「从文件读」），支付宝公钥也贴进来',
+            '要用的产品（比如小程序支付、手机网站支付）要签约开通',
+            '员工用的时候写 {{secret:凭证名字.privateKey}}、{{secret:凭证名字.alipayPublicKey}}；AppID 员工能看到',
+          ],
+        },
+      },
+    ],
   },
   {
     group: '其它',

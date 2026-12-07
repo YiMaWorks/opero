@@ -1,6 +1,6 @@
 // 凭证管理：按分类列出来；新增 = 选分类 → 选类型 → 照着步骤去那个平台拿（有直达按钮）→ 贴进来 → 测试连接 → 保存。
 // 谁能用不在这里定：在员工资料「能用的凭证」里勾（EmployeeCredsSection）。
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { Credential, CredGroup, Employee } from '../types'
 import { toast, useStore } from '../store'
 import { call } from '../live'
@@ -16,7 +16,7 @@ import { EmpName } from '../components/EmpName'
 /** 目录里没有的类型（消息渠道里存的、以前存的）：照原样能改 */
 const GENERIC: CredType = { kind: '', fields: [], user: { label: '用户名 / 附加密钥', optional: true }, secret: { label: '值' }, guide: { steps: ['这是以前存的或别处（消息渠道）存的凭证：值加密存着，要换就贴新的'] } }
 /** 分类的颜色（卡片上的图标） */
-const GROUP_COLOR: Record<string, string> = { 代码仓库: '#5B4FE9', 数据库: '#0EA5E9', 服务器: '#10B981', 云账号: '#F59E0B', AI: '#8B5CF6', 签名证书: '#EC4899', 消息渠道: '#14B8A6', 其它: '#64748B' }
+const GROUP_COLOR: Record<string, string> = { 代码仓库: '#5B4FE9', 数据库: '#0EA5E9', 服务器: '#10B981', 云账号: '#F59E0B', AI: '#8B5CF6', 签名证书: '#EC4899', 支付: '#07C160', 消息渠道: '#14B8A6', 其它: '#64748B' }
 type TestRes = { ok: boolean; msg: string; user?: string; details?: { title: string; items: string[]; total?: number }[]; write?: boolean | null }
 /** 贴的连接串是别的类型：先换类型（表单会重建），拆出来的值带过去 */
 let carry: ConnInfo | null = null
@@ -79,10 +79,13 @@ export function LiveCredentialsPage({ params, nav }: PageProps) {
 export function LiveCredentialEditPage({ params, nav }: PageProps) {
   const existing = useStore((s) => s.credentials.find((x) => x.id === params.id))
   const emps = useStore((s) => s.employees)
-  const [group, setGroup] = useState<CredGroup | ''>(existing?.group ?? (params.group as CredGroup) ?? '')
+  // 卡片上的分类不对（比如以前把支付写在「其它」里）：按类型名找到它真正在的分类
+  const [group, setGroup] = useState<CredGroup | ''>(existing?.group ?? ((params.kind && !typeMeta(String(params.group ?? ''), params.kind) ? CRED_META.find((g) => g.types.some((t) => t.kind === params.kind))?.group : undefined) ?? (params.group as CredGroup)) ?? '')
   const gm = group ? groupMeta(group) : undefined
-  const [kind, setKind] = useState<string>(existing?.kind ?? (gm?.types.find((x) => x.kind.toLowerCase() === String(params.kind ?? '').toLowerCase())?.kind) ?? gm?.types[0]?.kind ?? '')
-  const t = group ? typeMeta(group, kind) ?? (existing ? GENERIC : undefined) : undefined
+  // 员工要的这一类 Opero 还没有表单：照它在卡片里说的「要哪几样」出输入框（秘密的加密存成好几样）
+  const dyn = useMemo(() => dynamicType(String(params.kind ?? ''), params.fields), [params.kind, params.fields])
+  const [kind, setKind] = useState<string>(existing?.kind ?? (gm?.types.find((x) => x.kind.toLowerCase() === String(params.kind ?? '').toLowerCase())?.kind) ?? dyn?.kind ?? gm?.types[0]?.kind ?? '')
+  const t = group ? typeMeta(group, kind) ?? (dyn && dyn.kind === kind ? dyn : undefined) ?? (existing ? partsType(existing) ?? GENERIC : undefined) : undefined
 
   // ---- 第一步：选分类 ----
   if (!group || !gm) {
@@ -106,7 +109,36 @@ export function LiveCredentialEditPage({ params, nav }: PageProps) {
       </div>
     )
   }
-  return <CredForm key={`${group}/${kind}`} existing={existing} group={group} kind={kind} t={t} setKind={setKind} back={() => (existing || params.group ? nav.back() : setGroup(''))} nav={nav} emps={emps} req={params.req} />
+  return <CredForm key={`${group}/${kind}`} existing={existing} group={group} kind={kind} t={t} setKind={setKind} back={() => (existing || params.group ? nav.back() : setGroup(''))} nav={nav} emps={emps} req={params.req} dyn={dyn} />
+}
+
+/** 随机字母数字（浏览器自己的安全随机数；不经网络） */
+function randomKey(n: number): string {
+  const A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
+  const out: string[] = []
+  while (out.length < n) { const b = crypto.getRandomValues(new Uint8Array(n * 2)); for (const x of b) if (x < 4 * A.length && out.length < n) out.push(A[x % A.length]) }
+  return out.join('')
+}
+
+/** 员工在要凭证的卡片里说的「要哪几样」→ 一个临时的凭证类型（不是秘密的当普通字段，秘密的当好几样） */
+function dynamicType(kind: string, raw?: string): CredType | undefined {
+  if (!kind || !raw) return undefined
+  let list: { key: string; label: string; secret?: boolean; multiline?: boolean; optional?: boolean; hint?: string }[] = []
+  try { list = JSON.parse(raw) } catch { return undefined }
+  const sec = list.filter((f) => f.secret)
+  if (!list.length || !sec.length) return undefined
+  return {
+    kind, fields: list.filter((f) => !f.secret).map((f) => ({ key: f.key, label: f.label, optional: f.optional, hint: f.hint })),
+    secret: { label: sec[0].label },
+    parts: sec.map((f) => ({ key: f.key, label: f.label, multiline: f.multiline, file: f.multiline, optional: f.optional, hint: f.hint })),
+    guide: { steps: ['按员工在卡片里写的去对应的平台拿这几样，贴进来', '秘密的几样加密存在一个凭证里，员工用的时候写 {{secret:名字.哪一样}}，看不到值', '不是秘密的（账号、ID 这类）员工能看到'] },
+  }
+}
+/** 存好的、存了好几样的凭证（Opero 没有它的表单）：照存着的那几样出输入框，改的时候能单独换一样 */
+function partsType(c: Credential): CredType | undefined {
+  const keys = c.meta?.parts?.split(',').filter(Boolean) ?? []
+  if (!keys.length) return undefined
+  return { kind: c.kind, fields: Object.keys(c.meta ?? {}).filter((k) => !['parts', 'derived', 'parent', 'by', 'ws'].includes(k)).map((k) => ({ key: k, label: k, optional: true })), secret: { label: keys[0] }, parts: keys.map((k) => ({ key: k, label: k, optional: true })), guide: { steps: ['存了好几样：要换哪一样就只填那一样，别的不动'] } }
 }
 
 /** 派生凭证的来历：用哪个管理员账号开的、哪个员工要的 */
@@ -153,8 +185,8 @@ function UseExisting({ req, group, kind, done }: { req: string; group: CredGroup
   )
 }
 
-function CredForm({ existing, group, kind, t, setKind, back, nav, emps, req }: {
-  existing?: Credential; group: CredGroup; kind: string; t?: CredType; setKind: (k: string) => void; back: () => void; nav: PageProps['nav']; emps: Employee[]; req?: string
+function CredForm({ existing, group, kind, t, setKind, back, nav, emps, req, dyn }: {
+  existing?: Credential; group: CredGroup; kind: string; t?: CredType; setKind: (k: string) => void; back: () => void; nav: PageProps['nav']; emps: Employee[]; req?: string; dyn?: CredType
 }) {
   const gm = groupMeta(group)!
   const source = useStore((s) => s.dataSources.find((d) => d.credential === existing?.id))
@@ -164,6 +196,7 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps, req }: {
   const [user, setUser] = useState(carried?.user ?? existing?.user ?? (t?.user && t.user !== 'auto' ? t.user.def ?? '' : ''))
   const [secret, setSecret] = useState(carried?.password ?? '')
   const [parts, setParts] = useState<Record<string, string>>({})
+  const [shownGen, setShownGen] = useState<Record<string, boolean>>({})
   const [conn, setConn] = useState('')
   // 贴连接串：认出来就拆进下面各格（类型不对先换类型）
   const pasteConn = (v: string) => {
@@ -237,7 +270,7 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps, req }: {
         {gm.note && <div className="banner b-info">{gm.note}</div>}
         {(!existing || !typeMeta(group, kind)) && gm.types.length > 1 && (
           <Field label="类型">
-            <div className="chips">{gm.types.map((x) => <button key={x.kind} type="button" className={'chip' + (x.kind === kind ? ' on' : '')} onClick={() => setKind(x.kind)}>{x.label ?? x.kind}</button>)}</div>
+            <div className="chips">{[...(dyn && !typeMeta(group, dyn.kind) ? [dyn] : []), ...gm.types].map((x) => <button key={x.kind} type="button" className={'chip' + (x.kind === kind ? ' on' : '')} onClick={() => setKind(x.kind)}>{x.label ?? x.kind}</button>)}</div>
           </Field>
         )}
 
@@ -282,7 +315,13 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps, req }: {
             {t.user === 'auto' && existing?.user && <Row title="账号" right={existing.user} sub="测试时自动认出来的" />}
             {t.parts && t.parts.map((p) => (
               <Field key={p.key} label={existing ? `${p.label}（留空 = 不改）` : p.label} hint={p.hint}>
-                {p.multiline
+                {p.gen ? (
+                  <div className="gen-row">
+                    <input type={shownGen[p.key] ? 'text' : 'password'} className="mono" value={parts[p.key] ?? ''} onChange={(e) => setParts({ ...parts, [p.key]: e.target.value })} placeholder={p.placeholder ?? '••••••••'} autoComplete="new-password" />
+                    <button type="button" className="btn default sm" onClick={() => { const v = randomKey(p.gen!); setParts({ ...parts, [p.key]: v }); setShownGen({ ...shownGen, [p.key]: true }) }}>生成一个</button>
+                    {!!parts[p.key] && <button type="button" className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(parts[p.key]).then(() => toast('已复制：去商户平台粘贴，再回来点「保存」'), () => toast('复制不了：手动选中复制')) }}>复制</button>}
+                  </div>
+                ) : p.multiline
                   ? <textarea className="mono code-edit" rows={4} value={parts[p.key] ?? ''} onChange={(e) => setParts({ ...parts, [p.key]: e.target.value })} placeholder={p.placeholder} />
                   : <input type="password" value={parts[p.key] ?? ''} onChange={(e) => setParts({ ...parts, [p.key]: e.target.value })} placeholder={p.placeholder ?? '••••••••'} autoComplete="new-password" />}
                 {p.file && <label className="btn ghost sm part-file">从文件读<input type="file" hidden onChange={async (e) => {

@@ -330,7 +330,7 @@ export interface ReleaseRecord {
 }
 
 /** 权限 = 你在公司本来就有的账号，带进来就有；没有的这里也没有 */
-export type CredGroup = '服务器' | '数据库' | '代码仓库' | '云账号' | '签名证书' | 'AI' | '消息渠道' | '其它'
+export type CredGroup = '服务器' | '数据库' | '代码仓库' | '云账号' | '签名证书' | 'AI' | '支付' | '消息渠道' | '其它'
 export interface Credential {
   id: string
   /** 用户名（账号密码 / Codeup 令牌要配用户名时） */

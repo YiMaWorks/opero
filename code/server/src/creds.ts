@@ -63,6 +63,52 @@ async function testWxMini(m: Record<string, string>, secret: string): Promise<Te
   return { ok: false, msg: `微信说：${j.errcode ?? r.status} ${j.errmsg ?? ''}`.trim() }
 }
 
+const partsOf = (secret: string): Record<string, string> => { try { return JSON.parse(secret) } catch { return {} } }
+const pemKey = (k: string, type: 'private' | 'public') => {
+  const t = k.trim()
+  if (/-----BEGIN/.test(t)) return t
+  const body = t.replace(/\s+/g, '').replace(/.{64}/g, '$&\n')
+  return type === 'private' ? `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----` : `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----`
+}
+/** 微信支付（APIv3）：用商户私钥签一次 GET /v3/certificates（只读）。401 = 商户号 / 证书序列号 / 私钥对不上；别的说明签名过了 */
+async function testWxPay(m: Record<string, string>, secret: string): Promise<TestResult> {
+  const p = partsOf(secret)
+  const mchid = (m.mchid ?? '').trim()
+  const serial = (m.serialNo ?? '').trim().toUpperCase()
+  if (!mchid || !serial || !p.privateKey) return { ok: false, msg: '要填商户号、商户 API 证书序列号和私钥（apiclient_key.pem）' }
+  if (p.apiV3Key && p.apiV3Key.trim().length !== 32) return { ok: false, msg: `APIv3 密钥要 32 位（现在 ${p.apiV3Key.trim().length} 位）` }
+  let key: crypto.KeyObject
+  try { key = crypto.createPrivateKey(pemKey(p.privateKey, 'private')) } catch { return { ok: false, msg: '私钥读不出来：要贴 apiclient_key.pem 的全部内容（-----BEGIN PRIVATE KEY----- 开头）' } }
+  const path = '/v3/certificates'
+  const ts = String(Math.floor(Date.now() / 1000))
+  const nonce = crypto.randomBytes(16).toString('hex')
+  const sig = crypto.sign('RSA-SHA256', Buffer.from(`GET\n${path}\n${ts}\n${nonce}\n\n`), key).toString('base64')
+  const r = await fetch(`https://api.mch.weixin.qq.com${path}`, { headers: { Accept: 'application/json', 'User-Agent': 'Opero', Authorization: `WECHATPAY2-SHA256-RSA2048 mchid="${mchid}",nonce_str="${nonce}",timestamp="${ts}",serial_no="${serial}",signature="${sig}"` }, signal: AbortSignal.timeout(15_000) })
+  const j = (await r.json().catch(() => ({}))) as { code?: string; message?: string }
+  if (r.status === 401) return { ok: false, msg: `微信支付不认：${j.message ?? j.code ?? '签名不对'}（商户号、证书序列号、私钥要是同一套）` }
+  const pub = m.pubKeyId ? (p.publicKey ? '；填了微信支付公钥' : '；填了公钥 ID 但没贴公钥') : ''
+  return { ok: true, msg: `商户号、证书序列号、私钥对得上${p.apiV3Key ? '；APIv3 密钥 32 位' : '；没填 APIv3 密钥（解不了回调）'}${pub}` }
+}
+/** 支付宝（公钥模式）：用应用私钥签一次 alipay.trade.query 查一个不存在的单（只读）。验签失败 = 私钥或 AppID 不对 */
+async function testAlipay(m: Record<string, string>, secret: string): Promise<TestResult> {
+  const p = partsOf(secret)
+  const appId = (m.appid ?? '').trim()
+  if (!appId || !p.privateKey) return { ok: false, msg: '要填 AppID 和应用私钥' }
+  let key: crypto.KeyObject
+  try { key = crypto.createPrivateKey(pemKey(p.privateKey, 'private')) } catch { return { ok: false, msg: '应用私钥读不出来：贴「支付宝开放平台密钥工具」生成的应用私钥（PKCS8 / 一长串）' } }
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const d = new Date(Date.now() + 8 * 3600_000)
+  const ts = `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
+  const params: Record<string, string> = { app_id: appId, method: 'alipay.trade.query', format: 'JSON', charset: 'utf-8', sign_type: 'RSA2', timestamp: ts, version: '1.0', biz_content: JSON.stringify({ out_trade_no: `opero-test-${Date.now()}` }) }
+  const base = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join('&')
+  params.sign = crypto.sign('RSA-SHA256', Buffer.from(base, 'utf8'), key).toString('base64')
+  const r = await fetch(`https://openapi.alipay.com/gateway.do?${new URLSearchParams(params)}`, { signal: AbortSignal.timeout(15_000) })
+  const j = (await r.json().catch(() => ({}))) as { alipay_trade_query_response?: { code?: string; sub_code?: string; sub_msg?: string; msg?: string } }
+  const x = j.alipay_trade_query_response ?? {}
+  if (x.sub_code === 'ACQ.TRADE_NOT_EXIST' || x.code === '10000') return { ok: true, msg: `AppID 和应用私钥对得上${p.alipayPublicKey ? '；填了支付宝公钥（验回调用）' : '；没填支付宝公钥（验不了回调）'}` }
+  return { ok: false, msg: `支付宝说：${x.sub_msg ?? x.msg ?? r.status}${/sign/i.test(String(x.sub_code)) ? '（应用私钥和开放平台上传的应用公钥不是一对，或 AppID 不对）' : ''}` }
+}
+
 export async function testCred(c: Pick<Credential, 'group' | 'kind' | 'meta' | 'user'>, secret: string): Promise<TestResult> {
   const m = c.meta ?? {}
   try {
@@ -71,6 +117,7 @@ export async function testCred(c: Pick<Credential, 'group' | 'kind' | 'meta' | '
       case '代码仓库': return await gitWhoami(c.kind, m, secret)
       case '云账号': return await testCloud(c.kind, m, secret)
       case 'AI': return await testAi(c.kind, m, secret)
+      case '支付': if (c.kind === '微信支付') return await testWxPay(m, secret); if (c.kind === '支付宝') return await testAlipay(m, secret); return { ok: true, msg: '这一类不用测试：用的时候才知道对不对' }
       case '服务器': return await testSsh(c.kind, m, c.user ?? '', secret)
       case '其它':
         if (c.kind === 'Jenkins') return await testJenkins(m, c.user ?? '', secret)

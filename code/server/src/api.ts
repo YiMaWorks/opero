@@ -1211,7 +1211,8 @@ function answerCredRequests(cred: Credential) {
   for (const r of rows) {
     const m = JSON.parse(r.data) as Message
     const q = m.card?.data.credReq as { emp: string; group: string; kind?: string } | undefined
-    if (!m.card || m.card.state !== 'open' || !q || q.group !== cred.group || (q.kind && q.kind.toLowerCase() !== cred.kind.toLowerCase())) continue
+    const qGroup = q && q.group === '其它' && PAY_KINDS.includes(q.kind ?? '') ? '支付' : q?.group // 以前的卡片把支付写在「其它」里
+    if (!m.card || m.card.state !== 'open' || !q || qGroup !== cred.group || (q.kind && q.kind.toLowerCase() !== cred.kind.toLowerCase())) continue
     const e = get<Employee>('employees', q.emp)
     if (!e) continue
     if (cred.aiAllowed && !e.creds?.includes(cred.id)) put1('employees', { ...e, creds: [...(e.creds ?? []), cred.id] })
@@ -1220,7 +1221,10 @@ function answerCredRequests(cred: Credential) {
     runner.send(e.id, `主人加好了凭证「${cred.name}」（${cred.group} · ${cred.kind}${cred.test ? `，测试${cred.test.ok ? '通过' : `没通过：${cred.test.msg}`}` : ''}），已经给你开了，接着做。`)
   }
 }
-const CRED_GROUPS = ['服务器', '数据库', '代码仓库', '云账号', 'AI', '签名证书', '消息渠道', '其它']
+const CRED_GROUPS = ['服务器', '数据库', '代码仓库', '云账号', 'AI', '签名证书', '支付', '消息渠道', '其它']
+/** 收款渠道的凭证都放「支付」（以前放在「其它」的启动时挪过来） */
+export const PAY_KINDS = ['微信支付', '支付宝']
+for (const c of all<Credential>('credentials')) if (c.group === '其它' && PAY_KINDS.includes(c.kind)) put('credentials', { ...c, group: '支付' })
 /** 不是密码的字段：只留短字符串 */
 function cleanMeta(m: unknown): Record<string, string> | undefined {
   if (!m || typeof m !== 'object') return undefined

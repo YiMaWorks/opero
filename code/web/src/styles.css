@@ -2134,3 +2134,4 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .img-sending img { opacity: .55; }
 .img-sending .spinner { position: absolute; left: 50%; top: 50%; margin: -9px 0 0 -9px; }
 .img-failed small { display: block; margin-top: 3px; font-size: 11.5px; color: var(--danger); text-align: right; }
+.gen-row { display: flex; gap: 8px; align-items: center; } .gen-row input { flex: 1; min-width: 0; }

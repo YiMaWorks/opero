@@ -4,7 +4,11 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -63,6 +67,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+/** 拍的照片交回网页前缩到的长边（像素）；网页图片编辑器默认导出 1600，留裁剪余量 */
+private const val PHOTO_MAX = 2560
+
 /**
  * Opero App 唯一的 Activity。界面用网页的手机版（和网页一模一样，网页更新 App 里马上就有），原生只做网页做不了的
  * （docs/规范/App外壳.md）：
@@ -90,11 +97,60 @@ class MainActivity : FragmentActivity(), WebEnv {
 
     /** 拍照时相机写到这里（cache/camera/，FileProvider） */
     private var cameraUri: Uri? = null
+    private var cameraFile: File? = null
     private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val cb = fileCallback
         fileCallback = null
-        cb?.onReceiveValue(picked(r.resultCode, r.data))
+        val camUri = cameraUri
+        val camFile = cameraFile
+        val uris = picked(r.resultCode, r.data)
         cameraUri = null
+        cameraFile = null
+        // 拍的照片：交回网页之前先在手机上缩小、转正（相机原图 3～8 MB，网页再压很慢）；相册选的不动
+        if (uris != null && camFile != null && uris.size == 1 && uris[0] == camUri) {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { shrinkPhoto(camFile) }
+                cb?.onReceiveValue(uris)
+            }
+        } else cb?.onReceiveValue(uris)
+    }
+
+    /**
+     * 拍的照片缩到长边 2560、按 EXIF 转正、存成 JPEG 90（覆盖原文件，名字和地址不变）。
+     * 先用 inSampleSize 粗缩（不把 4000 像素整张读进内存），再精缩；本来就够小又是正的就不动。出任何错都交原图。
+     */
+    private fun shrinkPhoto(f: File) {
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.path, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= 0 || h <= 0) return
+            val rotate = when (ExifInterface(f.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 270
+                else -> 0
+            }
+            val longSide = maxOf(w, h)
+            if (longSide <= PHOTO_MAX && rotate == 0 && f.length() <= 1_500_000) return
+            var sample = 1
+            while (longSide / (sample * 2) >= PHOTO_MAX) sample *= 2
+            val src = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return
+            val scale = minOf(1f, PHOTO_MAX.toFloat() / maxOf(src.width, src.height))
+            val m = Matrix().apply {
+                if (scale < 1f) postScale(scale, scale)
+                if (rotate != 0) postRotate(rotate.toFloat())
+            }
+            val out = if (scale < 1f || rotate != 0) Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true) else src
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            if (out !== src) out.recycle()
+            src.recycle()
+            if (tmp.length() > 0 && !tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+        } catch (_: Throwable) {
+            // 内存不够、文件读不了：交原图，网页编辑器照样能压
+        }
     }
 
     /**
@@ -395,12 +451,15 @@ class MainActivity : FragmentActivity(), WebEnv {
         fileCallback?.onReceiveValue(null)
         fileCallback = cb
         cameraUri = null
+        cameraFile = null
         val images = params.acceptTypes.any { it.startsWith("image/") }
         val intent = try {
             if (params.isCaptureEnabled && images) {
                 val dir = File(cacheDir, "camera").apply { mkdirs() }
-                val u = FileProvider.getUriForFile(this, "$packageName.files", File(dir, "photo-${System.currentTimeMillis()}.jpg"))
+                val photo = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+                val u = FileProvider.getUriForFile(this, "$packageName.files", photo)
                 cameraUri = u
+                cameraFile = photo
                 Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, u)
                     .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } else params.createIntent()
@@ -411,7 +470,7 @@ class MainActivity : FragmentActivity(), WebEnv {
             true
         } catch (_: Exception) {
             // 这台没有相机 App：退回选文件
-            try { cameraUri = null; pickFiles.launch(params.createIntent()); true } catch (_: Exception) { fileCallback = null; false }
+            try { cameraUri = null; cameraFile = null; pickFiles.launch(params.createIntent()); true } catch (_: Exception) { fileCallback = null; false }
         }
     }
 
