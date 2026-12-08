@@ -27,6 +27,7 @@ import { buildScan } from './logscan.ts'
 import * as issues from './issues.ts'
 import * as logwatch from './logwatch.ts'
 import * as derived from './derived.ts'
+import * as projconfig from './projconfig.ts'
 import * as releases from './releases.ts'
 import { CERT_TYPES, certType, signFile } from './signing.ts'
 import { providerName } from './build.ts'
@@ -68,7 +69,7 @@ export const TOOLS = [
   { name: 'list_employees', description: 'List the other AI employees (id, name, role) you can delegate to.', inputSchema: S({}) },
   { name: 'delegate', description: 'Hand a task to another employee. It shows up in that employee\'s chat and it starts working on it.', inputSchema: S({ employee: str('employee id, name, or position tag (role)'), message: str('the task, with all context it needs') }, ['employee', 'message']) },
   { name: 'log_scan', description: 'Analyse logs on a server without dumping them. mode: hist = matching lines per minute/10 min/hour (when did it start, is it still happening); first = first occurrences with following lines (stack traces); last = latest occurrences; top = error kinds and failing lines, counted (numbers/ids folded); grep = matching lines. Default pattern matches ERROR/Exception/FATAL/Traceback. Give neither file nor service to scan every log the owner registered on that server (list_servers shows them). Read-only.', inputSchema: S({ server: str('server name or id'), file: str('absolute log file path (may contain *)'), service: str('or a systemd service name (journalctl)'), mode: { type: 'string', enum: ['top', 'hist', 'first', 'last', 'grep'] }, grep: str('extended regex to match (optional)'), since_min: { type: 'integer', description: 'journalctl only: last N minutes (default 60)' }, bucket: { type: 'string', enum: ['1m', '10m', '1h'] }, limit: { type: 'integer' }, before: { type: 'integer' }, after: { type: 'integer' }, rotated: { type: 'boolean', description: 'also read rotated files (.1, .gz)' } }, ['server']) },
-  { name: 'file_write', description: 'Write a file on one of the owner\'s servers (config files etc.). The old file is backed up next to it first (<path>.bak-<time>). Always needs the owner to approve a card. Use {{secret:<credential name>}} for passwords/keys — Opero fills them in, you never see them.', inputSchema: S({ server: str('server name or id'), path: str('absolute path'), content: str('full new content'), reason: str('one line: why') }, ['server', 'path', 'content', 'reason']) },
+  { name: 'file_write', description: 'Write a file on one of the owner\'s servers (config files etc.). The old file is backed up next to it first (<path>.bak-<time>). Always needs the owner to approve a card. Use {{secret:<credential name>}} for passwords/keys — Opero fills them in, you never see them. For a project\'s .env / app config values use project_config instead (kept per environment, written on every release).', inputSchema: S({ server: str('server name or id'), path: str('absolute path'), content: str('full new content'), reason: str('one line: why') }, ['server', 'path', 'content', 'reason']) },
   { name: 'my_permissions', description: 'See every permission in Opero and whether you have it: all credentials (name, group, kind, environment, scope — never values) marked granted / not-granted / owner-only, the domains whose DNS you may change, and your review mode. Knowing is not having: to use one you do not have, call request_permission.', inputSchema: S({}) },
   { name: 'request_permission', description: 'Ask the owner for a permission you do not have yet (see my_permissions): kind credential (an existing credential, by name) or domain (change that domain\'s DNS). Posts a card the owner approves with one tap; it never expires. Does NOT wait: keep doing work that does not need it; when the owner decides, Opero tells you in the chat. For a brand-new credential that does not exist yet use request_credential.', inputSchema: S({ kind: { type: 'string', enum: ['credential', 'domain'] }, name: str('credential name or domain'), why: str('what you need it for (shown to the owner)') }, ['kind', 'name', 'why']) },
   { name: 'list_credentials', description: 'List the credentials the owner allowed employees to use (names only, never values). Put {{secret:<name>}} in a server_exec command or file_write content and Opero fills in the value; output is masked.', inputSchema: S({}) },
@@ -119,7 +120,8 @@ export const TOOLS = [
   { name: 'build_status', description: 'Show the current / last test build of a build component: status, where it ran, output files, and the log.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)') }) },
   { name: 'setup_info', description: 'Everything you need to set up building and releasing a project yourself: repo platform and token, which credentials the owner has (names only, and whether you may use them), existing pipelines on Yunxiao / Jenkins (read them with pipeline_read and reuse their build steps), Opero build settings, release targets, servers with their environment and registered deploy dirs, and what is still missing. Call this first when asked to set up build / release / deploy.', inputSchema: S({ workspace: str('project name or id (default: your project)') }) },
   { name: 'pipeline_read', description: 'Read an existing pipeline the owner already has (Yunxiao pipeline YAML or Jenkins job config.xml) so you can reuse its build / deploy steps in Opero (build_set cmd, release_target_set command). Ids come from setup_info.', inputSchema: S({ tool: { type: 'string', enum: ['yunxiao', 'jenkins'] }, id: str('Yunxiao pipeline id or Jenkins job name'), workspace: str('project (default: yours)') }, ['tool', 'id']) },
-  { name: 'release_target_set', description: 'Create or update a release target (environment) of your project: which build component it ships (build; required when the project has more than one; "none" = no build, just run the deploy command), which servers, deploy dir (registered as deployable on those servers automatically), the deploy script inside the package (default deploy.sh) or a deploy command, health-check URL, versions to keep. Targets on production (protected) servers always ask the owner before each release; you cannot loosen a permission the owner set. Then build_try and release_publish.', inputSchema: S({ workspace: str('project (default: yours)'), name: str('target name, e.g. 测试 / 生产'), env: str('which environment this is: 生产 / 预发 / 测试 / 开发 (optional; default = the servers\' environment tag). Marking it 生产 makes every release ask the owner'), build: str('build component name or id to ship, or "none"'), servers: { type: 'array', items: { type: 'string' }, description: 'server names or ids (list_servers)' }, dir: str('absolute deploy dir on the servers'), script: str('deploy script inside the package (default deploy.sh)'), command: str('or: command run in the deploy dir when the package has no script / nothing is built'), health: str('http(s) URL that should answer after deploy'), keep: { type: 'integer', description: 'packages kept per server for rollback (default 5)' }, package: str('instead of servers: store the built (and signed) package into the project\'s package slot, as "platform:channel", e.g. "android:test" / "ios:prod" (platform android / ios / mac / windows / linux, channel test / prod). Use this for apps: no servers, dir or deploy script needed; "none" turns it back into a server target'), permission: { type: 'string', enum: ['auto', 'ask'], description: 'auto = you may release directly (non-production only); ask = owner approves each release' }, sign: str('Android packages must be signed to install: name of an Android signing certificate you may use (build_info lists them), or "none"') }, ['name']) },
+  { name: 'project_config', description: 'The project\'s configuration per release target (environment): plain values (APP_ID, callback URL…) and secrets (Token, EncodingAESKey, API keys…) kept in the vault — you never see secret values. On every release Opero writes them into the deploy dir (default .env: only the block between "# >>> Opero" and "# <<< Opero" is Opero\'s, other lines are kept; or a JSON file), owned like the deploy dir, mode 600. Use this instead of writing .env with file_write. actions: show (all targets, or target=…); set (target, key, value) a plain value; secret (target, key, credential = name, part = one item of a multi-part credential like 微信支付.apiV3Key); gen (target, key, length — a random letters+digits secret, e.g. EncodingAESKey 43, Token 32; the owner can view it in Opero to paste into another platform); unset (target, key); file (target, path relative to the deploy dir, format env / json); apply (target) = write it to the servers now and restart the service without a new release. Production targets need the owner to confirm.', inputSchema: S({ workspace: str('project (default: yours)'), action: { type: 'string', enum: ['show', 'set', 'secret', 'gen', 'unset', 'file', 'apply'] }, target: str('release target name (测试 / 生产 …)'), key: str('config key, e.g. WX_TOKEN'), value: str('set: the plain value'), credential: str('secret: credential name'), part: str('secret: which item of a multi-part credential'), length: { type: 'integer', description: 'gen: length (16–128, default 32)' }, path: str('file: path relative to the deploy dir (default .env)'), format: { type: 'string', enum: ['env', 'json'] }, why: str('one line: why (shown to the owner)') }, ['action']) },
+  { name: 'release_target_set', description: 'Create or update a release target (environment) of your project: which build component it ships (build; required when the project has more than one; "none" = no build, just run the deploy command), which servers, deploy dir (registered as deployable on those servers automatically), the deploy script inside the package (default deploy.sh) or a deploy command, health-check URL, versions to keep. Targets on production (protected) servers always ask the owner before each release. Changing a target the owner set to "ask" into permission auto shows the owner a card to approve in person — just call it, never tell the owner to change it in the web page. Then build_try and release_publish.', inputSchema: S({ workspace: str('project (default: yours)'), name: str('target name, e.g. 测试 / 生产'), env: str('which environment this is: 生产 / 预发 / 测试 / 开发 (optional; default = the servers\' environment tag). Marking it 生产 makes every release ask the owner'), build: str('build component name or id to ship, or "none"'), servers: { type: 'array', items: { type: 'string' }, description: 'server names or ids (list_servers)' }, dir: str('absolute deploy dir on the servers'), script: str('deploy script inside the package (default deploy.sh)'), command: str('or: command run in the deploy dir when the package has no script / nothing is built'), health: str('http(s) URL that should answer after deploy'), keep: { type: 'integer', description: 'packages kept per server for rollback (default 5)' }, package: str('instead of servers: store the built (and signed) package into the project\'s package slot, as "platform:channel", e.g. "android:test" / "ios:prod" (platform android / ios / mac / windows / linux, channel test / prod). Use this for apps: no servers, dir or deploy script needed; "none" turns it back into a server target'), permission: { type: 'string', enum: ['auto', 'ask'], description: 'auto = you may release directly (non-production only); ask = owner approves each release' }, sign: str('Android packages must be signed to install: name of an Android signing certificate you may use (build_info lists them), or "none"') }, ['name']) },
   { name: 'cred_create', description: 'Create a NEW credential yourself instead of asking the owner — Opero generates the password / value, stores it in the vault and grants it to you; you never see it (use {{secret:<name>}} in server_exec / file_write, e.g. to write a .env). action db: with an admin database credential you can use (MySQL / MariaDB / PostgreSQL), create a database (if missing) and a dedicated account that can only touch it (access rw = full on that database, ro = read only); it is also added to the owner\'s databases. On a production instance the owner confirms a card first. action secret: a random secret (JWT_SECRET, SESSION_SECRET, signing salt…), name it like "<project> · JWT_SECRET". action ssh: an SSH key pair for one server to log in to another (deploy box → app server, backup pulls): the public key goes into authorized_keys of user on server (default: the server\'s login user), the private key is stored as an SSH credential (write it on the other box with file_write {{secret:<name>}}, mode 600). action deploy_key: a deploy key on a project\'s repository via its repo token (GitHub / GitLab / Gitee / Gitea), read-only unless write=true — for a server to git clone / pull over SSH without anyone\'s personal token. action android_keystore: a new Android signing keystore (alias, cn) — only for a NEW app; an app already published must keep its existing key. action rotate: new password / key for a credential Opero created (the database account / authorized_keys / deploy key is changed too; signing keys cannot be rotated) — then rewrite the config that uses it. Only ask the owner (request_credential) for things Opero cannot create: AI / code-platform / cloud root keys, third-party app secrets, the first admin account of a database.', inputSchema: S({ action: { type: 'string', enum: ['db', 'secret', 'ssh', 'deploy_key', 'android_keystore', 'rotate'] }, server: str('ssh: the server to put the public key on'), write: { type: 'boolean', description: 'deploy_key: allow pushing (default read-only)' }, alias: str('android_keystore: key alias (default release)'), cn: str('android_keystore: owner name in the certificate (company / app)'), admin: str('db: the admin database credential name to create with'), db: str('db: database name'), user: str('db: account name (default: same as the database)'), access: { type: 'string', enum: ['rw', 'ro'] }, name: str('name of the new credential (db: optional; secret: required)'), length: { type: 'integer', description: 'secret: length (16–128, default 40)' }, note: str('secret: what it is for'), project: str('project name or id it is for (default: yours)'), credential: str('rotate: credential name'), why: str('one line: why (shown to the owner)') }, ['action']) },
   { name: 'request_credential', description: 'Ask the owner for a key / token / account you need and cannot get yourself (e.g. a Codeup token with pipeline permission, a Jenkins API token, a GitHub token with workflow scope, a database account). Posts a card with a button that opens the right "new credential" page with step-by-step instructions; when the owner saves it, it is granted to you and you get a message to continue. Say exactly which permissions are needed and why. Before asking, check setup_info / list_credentials: if the owner already has it but did not grant it to you, say so instead (request_permission). Database accounts and random secrets you create yourself with cred_create — never ask the owner for those.', inputSchema: S({ group: { type: 'string', enum: ['代码仓库', '数据库', '服务器', '云账号', '签名证书', '支付', '其它'] }, kind: str('type inside the group, e.g. Codeup / GitHub / GitLab / MySQL / Jenkins / 阿里云'), why: str('one or two lines: what you will do with it'), perms: str('exact permissions to tick'), fields: { type: 'array', description: 'only when Opero has no form for this kind yet (built-in: database kinds, code platforms, cloud, AI, 支付 (微信支付, 支付宝), 微信小程序, Jenkins…): the items you need, e.g. [{key:"appId",label:"AppID"},{key:"appSecret",label:"AppSecret",secret:true},{key:"privateKey",label:"私钥文件内容",secret:true,multiline:true}]. Secret items are stored encrypted in one credential; you use them as {{secret:<name>.<key>}}', items: { type: 'object', properties: { key: str('identifier'), label: str('label shown to the owner (Chinese)'), secret: { type: 'boolean' }, multiline: { type: 'boolean' }, optional: { type: 'boolean' }, hint: str('where to find it') }, required: ['key', 'label'] } } }, ['group', 'why']) },
   { name: 'schedule_list', description: 'List the scheduled / webhook tasks (triggers): id, name, when, which employee, what it is told, enabled, last run, webhook path.', inputSchema: S({}) },
@@ -254,7 +256,8 @@ async function callTool0(run: Run, name: string, args: any): Promise<ToolResult>
     case 'log_register': return logRegister(run, emp, args)
     case 'log_watch': return logWatchTool(run, emp, args)
     case 'pipeline_read': return pipelineRead(emp, args)
-    case 'release_target_set': return releaseTargetSet(emp, args)
+    case 'release_target_set': return releaseTargetSet(run, emp, args)
+    case 'project_config': return projectConfig(run, emp, args)
     case 'request_credential': return requestCredential(emp, args)
     case 'cred_create': return credCreate(run, emp, args)
     case 'build_info': case 'build_set': case 'build_generate': case 'build_try': case 'build_status': return buildTool(name, emp, args)
@@ -1242,7 +1245,7 @@ async function pipelineRead(emp: Employee, a: { tool?: string; id?: string; work
   } catch (e) { return fail(`读不到：${(e as Error).message}`) }
 }
 
-function releaseTargetSet(emp: Employee, a: { workspace?: string; name?: string; env?: string; package?: string; build?: string; servers?: string[]; dir?: string; script?: string; command?: string; health?: string; keep?: number; permission?: string; sign?: string }): ToolResult {
+async function releaseTargetSet(run: Run, emp: Employee, a: { workspace?: string; name?: string; env?: string; package?: string; build?: string; servers?: string[]; dir?: string; script?: string; command?: string; health?: string; keep?: number; permission?: string; sign?: string }): Promise<ToolResult> {
   const w = findWs(String(a.workspace ?? '') || emp.workspace)
   if (!w) return fail('没有这个项目')
   if (w.id !== emp.workspace) return fail('只能配自己项目的发布目标')
@@ -1294,7 +1297,13 @@ function releaseTargetSet(emp: Employee, a: { workspace?: string; name?: string;
   // 权限：生产一律「发前问主人」；主人设过的不能往松了改
   const rank = { off: 0, ask: 1, auto: 2 } as const
   let ai: 'auto' | 'ask' | 'off' = a.permission === 'auto' && !prod ? 'auto' : a.permission === 'ask' || prod ? 'ask' : old?.ai ?? 'auto'
-  if (old?.ai && rank[ai] > rank[old.ai]) ai = old.ai
+  // 主人设过「每次问我」、员工要改成「直接发」（非生产）：不悄悄忽略，出卡片让主人本人点（放宽安全只能主人本人定）
+  let loosened = false
+  if (old?.ai && rank[ai] > rank[old.ai]) {
+    const yes = await confirmCard(run, emp, { title: `让「${emp.name}」以后直接发「${w.name} → ${name}」`, detail: `现在：每次发之前问你 → 改成：${emp.name} 自己发（发到 ${svs.map((s) => s!.name).join('、')}，不是生产）`, why: '放宽发布权限只能你本人定；不同意就照旧每次问你', danger: true })
+    if (yes) loosened = true
+    else ai = old.ai
+  }
   const next: Deploy = {
     ...(old ?? { id: uid('dp'), keep: 5, autoRollback: true }), name, env, build: bid, servers: svs.map((s) => s!.id), package: pkg, dir: pkg ? undefined : dir || undefined,
     script: a.script !== undefined ? String(a.script).trim().replace(/[^\w./-]/g, '') || undefined : old?.script,
@@ -1312,10 +1321,10 @@ function releaseTargetSet(emp: Employee, a: { workspace?: string; name?: string;
   const deploys = old ? (cur.deploys ?? []).map((d) => (d.id === old.id ? next : d)) : [...(cur.deploys ?? []), next]
   const w2 = { ...cur, deploys }
   put('workspaces', w2); emit({ t: 'put', coll: 'workspaces', item: w2 })
-  audit({ via: emp.name, action: old ? 'release.target.update' : 'release.target.create', target: `${w.name} → ${name}（${svs.map((s) => s!.name).join('、')}${next.dir ? ` ${next.dir}` : ''}）`, level: '写', result: '成功', how: '员工' })
+  audit({ via: emp.name, action: old ? 'release.target.update' : 'release.target.create', target: `${w.name} → ${name}（${svs.map((s) => s!.name).join('、')}${next.dir ? ` ${next.dir}` : ''}）${loosened ? ' · 权限改成直接发' : ''}`, level: loosened ? '危险' : '写', result: '成功', how: loosened ? '员工改、主人本人同意' : '员工' })
   const signText = next.sign ? `、用证书「${get<Credential>('credentials', next.sign)?.name ?? next.sign}」签名` : ''
   if (pkg) return ok(`${old ? '已改' : '已建'}发布目标「${name}」：编 ${buildLabel(w, next)}${signText}${!next.sign && pkg.platform === 'android' ? '（没签名：安卓包没签名装不上，用 sign 选一张证书）' : ''}，存进安装包 ${packages.PLATFORMS[pkg.platform].label} · ${packages.CHANNELS[pkg.channel]}（那一格只留最新）；${ai === 'auto' ? '你可以直接发' : '每次发之前会问主人'}。先 build_try 编通，再 release_publish。`)
-  return ok(`${old ? '已改' : '已建'}发布目标「${name}」：发 ${buildLabel(w, next)}${signText}，发到 ${svs.map((s) => s!.name).join('、')}${next.dir ? `，目录 ${next.dir}` : ''}${added.length ? `（已在 ${added.join('、')} 上把它登记成能部署）` : ''}；${ai === 'auto' ? '你可以直接发' : '每次发之前会问主人'}${prod && a.permission === 'auto' ? '（有生产服务器，只能「发前问主人」）' : ''}。先 build_try 编通，再 release_publish。`)
+  return ok(`${old ? '已改' : '已建'}发布目标「${name}」：发 ${buildLabel(w, next)}${signText}，发到 ${svs.map((s) => s!.name).join('、')}${next.dir ? `，目录 ${next.dir}` : ''}${added.length ? `（已在 ${added.join('、')} 上把它登记成能部署）` : ''}；${ai === 'auto' ? '你可以直接发' : '每次发之前会问主人'}${prod && a.permission === 'auto' ? '（有生产服务器，只能「发前问主人」，这是 Opero 的规矩，主人也改不了；别让主人去页面上改）' : a.permission === 'auto' && ai !== 'auto' ? '（主人没同意放宽，照旧每次问）' : ''}。先 build_try 编通，再 release_publish。`)
 }
 
 /** 员工能用的签名证书（主人允许员工用、给这个员工开了） */
@@ -1395,6 +1404,55 @@ async function credCreate(run: Run, emp: Employee, a: { action?: string; server?
 }
 
 type ReqField = { key: string; label: string; secret?: boolean; multiline?: boolean; optional?: boolean; hint?: string }
+async function projectConfig(run: Run, emp: Employee, a: { workspace?: string; action?: string; target?: string; key?: string; value?: string; credential?: string; part?: string; length?: number; path?: string; format?: string; why?: string }): Promise<ToolResult> {
+  const w = findWs(String(a.workspace ?? '') || emp.workspace)
+  if (!w) return fail('没有这个项目（不填就是你自己的项目）')
+  const targets = (w.deploys ?? []).filter((d) => !d.package)
+  if (a.action === 'show' || !a.action) {
+    const r = await callApi('GET', `/api/workspaces/${w.id}/config`)
+    if (!r.ok) return fail(r.msg)
+    const list = (r.data.targets as any[]).filter((t) => !a.target || t.name === a.target || t.id === a.target)
+    return ok(JSON.stringify(list, null, 1) + (list.length ? '' : '\n（还没有发到服务器的发布目标：先 release_target_set）'))
+  }
+  const d = targets.find((x) => x.name === a.target || x.id === a.target) ?? (targets.length === 1 ? targets[0] : undefined)
+  if (!d) return fail(`哪个发布目标（target）：${targets.map((x) => x.name).join(' / ') || '还没有，先 release_target_set'}`)
+  const prod = deployProtected(d, (id) => get<Server>('servers', id))
+  const lvl: Lvl = prod ? 'owner' : 'write'
+  const items = d.config?.items ?? []
+  const put2 = (title: string, body: Record<string, unknown>, detail = '') => gated(run, emp, { lvl, title: `「${w.name} → ${d.name}」配置：${title}`, detail, why: String(a.why ?? '') }, (v) => callApi('PUT', `/api/workspaces/${w.id}/config/${d.id}`, { ...body, by: emp.name }, v))
+  const key = String(a.key ?? '').trim()
+  switch (a.action) {
+    case 'set':
+      if (!key) return fail('key')
+      return put2(`${key} = ${String(a.value ?? '').slice(0, 80)}`, { items: [...items.filter((x) => x.key !== key), { key, value: String(a.value ?? '') }] })
+    case 'secret': {
+      if (!key) return fail('key')
+      const c = findCred(a.credential)
+      if (!c) return fail('没有这个凭证（list_credentials 看）')
+      const blocked = credBlock(emp, c.id, `凭证「${c.name}」`)
+      if (blocked) return fail(blocked)
+      if (c.meta?.parts && !a.part) return fail(`「${c.name}」存了好几样，part 写哪一样：${c.meta.parts}`)
+      return put2(`${key} ← 凭证「${c.name}${a.part ? `.${a.part}` : ''}」`, { items: [...items.filter((x) => x.key !== key), { key, cred: c.id, ...(a.part ? { part: a.part } : {}) }] }, '值存在保险箱里，员工看不到')
+    }
+    case 'gen':
+      if (!key) return fail('key')
+      return gated(run, emp, { lvl, title: `「${w.name} → ${d.name}」配置：生成随机的 ${key}（${Number(a.length) || 32} 位）`, detail: '存进保险箱，员工看不到；主人能在 Opero 里查看、复制', why: String(a.why ?? '') },
+        (v) => callApi('POST', `/api/workspaces/${w.id}/config/${d.id}/gen`, { key, length: a.length, by: emp.id }, v))
+        .then((r) => (r.isError ? r : ok(`已生成 ${key}，存进保险箱（凭证「${w.name} · ${d.name} · ${key}」）。要粘贴到别的平台的，请主人在项目「配置」里点「查看」复制。下次发布会写进配置文件；现在就要生效用 apply。`)))
+    case 'unset':
+      if (!items.some((x) => x.key === key)) return fail(`没有 ${key}`)
+      return put2(`去掉 ${key}`, { items: items.filter((x) => x.key !== key) })
+    case 'file': {
+      const f = String(a.path ?? '').trim()
+      return put2(`写到 ${f || '.env'}（${a.format === 'json' ? 'JSON' : '.env'}）`, { file: f, format: a.format === 'json' ? 'json' : 'env' })
+    }
+    case 'apply':
+      return gated(run, emp, { lvl, title: `把「${w.name} → ${d.name}」的配置下发到服务器${projconfig.serviceOf(w, d) ? `并重启 ${projconfig.serviceOf(w, d)}` : ''}`, detail: `${d.dir ?? ''}/${projconfig.fileOf(d.config)}（${items.length} 项）`, why: String(a.why ?? '') },
+        (v) => callApi('POST', `/api/workspaces/${w.id}/config/${d.id}/apply`, { by: emp.name }, v))
+  }
+  return fail('action：show / set / secret / gen / unset / file / apply')
+}
+
 function requestCredential(emp: Employee, a: { group?: string; kind?: string; why?: string; perms?: string; fields?: ReqField[] }): ToolResult {
   const kind = String(a.kind ?? '').trim()
   // 收款渠道一律在「支付」（员工写成「其它」也认）

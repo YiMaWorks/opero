@@ -19,6 +19,7 @@
 ## 改代码时
 
 - 界面照 `docs/规范/界面.md` 做：能点不填、能自动补的自动补、确认只给危险操作。
+- **每个功能都要有员工能用的 MCP 工具**（`code/server/src/tools.ts`，改完跑 `node code/server/scripts/mcp-list.mjs`）：用户要做什么，跟员工说一句就行，不用自己去页面上点。放宽安全的走主人本人确认的卡片，员工不要让用户「去页面上改」。
 - 界面文字源文是简体中文，改了跑 `cd code/web && node scripts/i18n-extract.mjs`，再补各语言（`code/web/src/i18n/`）。
 - 不要把密钥、令牌、密码、`.env` 提交进 git。
 

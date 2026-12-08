@@ -25,6 +25,7 @@ import { headNav, type PageProps } from './nav'
 import { DirsSection, EmployeeWorkSections, PolicySection } from './live2'
 import { LogViewer } from './live3'
 import { ProjectLogsSection } from './projlogs'
+import { ProjectConfigSection } from './projconfig'
 import { EmployeeCredsSection } from './creds'
 import { getPasskey, passkeySupported, createPasskey, passkeyError, markPkHere } from '../webauthn'
 import { EmpName } from '../components/EmpName'
@@ -1300,6 +1301,7 @@ export function LiveWorkspacePage({ params, nav }: PageProps) {
         {w.error && <div className="pad"><div className="banner b-warn">{w.error}</div></div>}
         {/* 发布放最上面（项目和发布合在一起）：各环境线上版本、发布 / 回滚、发布记录 */}
         <ReleaseSection w={w} nav={nav} />
+        <ProjectConfigSection w={w} />
         <Section title={`员工 · ${users.length}`} right={<button className="btn ghost sm" onClick={addEmp}>+ 加员工</button>}>
           {users.length === 0 && <Empty>还没有员工：点右上角「+ 加员工」，点了就建好</Empty>}
           {users.map((e) => (

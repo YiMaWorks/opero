@@ -49,6 +49,7 @@ import * as memory from './memory.ts'
 import * as issues from './issues.ts'
 import * as logwatch from './logwatch.ts'
 import * as derived from './derived.ts'
+import * as projconfig from './projconfig.ts'
 import { cleanPolicy } from './policy.ts'
 import { deployProtected, envOf, isProtected } from './env.ts'
 import { certType } from './signing.ts'
@@ -1549,6 +1550,94 @@ route('POST', '/api/workspaces/:id/refresh', async (c) => {
   void ensureBuild(next)
   return next
 })
+// ---------- 项目配置（每个发布目标一份；projconfig.ts） ----------
+function cfgTarget(c: Ctx): { w: Workspace; d: Deploy } {
+  const w = get<Workspace>('workspaces', c.params.id)
+  if (!w) throw new HttpError(404, '没有这个项目')
+  const d = (w.deploys ?? []).find((x) => x.id === c.params.target || x.name === c.params.target)
+  if (!d) throw new HttpError(404, '没有这个发布目标')
+  return { w, d }
+}
+function saveTarget(w: Workspace, d: Deploy) {
+  const cur = get<Workspace>('workspaces', w.id)!
+  const next = { ...cur, deploys: (cur.deploys ?? []).map((x) => (x.id === d.id ? d : x)) }
+  put1('workspaces', next)
+}
+const isProdTarget = (d: Deploy) => deployProtected(d, (id) => get<Server>('servers', id))
+route('GET', '/api/workspaces/:id/config', (c) => {
+  const w = get<Workspace>('workspaces', c.params.id)
+  if (!w) throw new HttpError(404, '没有这个项目')
+  return { targets: (w.deploys ?? []).filter((d) => !d.package).map((d) => ({ id: d.id, name: d.name, env: d.env ?? '', prod: isProdTarget(d), dir: d.dir ?? '', service: projconfig.serviceOf(w, d), ...projconfig.view(d) })) }
+})
+route('PUT', '/api/workspaces/:id/config/:target', (c) => {
+  const { w, d } = cfgTarget(c)
+  const b = c.body ?? {}
+  const cur = d.config ?? { items: [] }
+  const next = { ...cur }
+  if (b.file !== undefined) { const f = String(b.file).trim(); if (f) { const err = projconfig.checkFile(f); if (err) throw bad(err) } next.file = f || undefined }
+  if (b.format !== undefined) next.format = b.format === 'json' ? 'json' : undefined
+  if (Array.isArray(b.items)) {
+    const seen = new Set<string>()
+    next.items = b.items.slice(0, 200).map((x: any) => {
+      const key = String(x?.key ?? '').trim()
+      if (!projconfig.KEY_RE.test(key)) throw bad(`配置名「${key}」不对：字母、数字、下划线，字母开头`)
+      if (seen.has(key)) throw bad(`配置名「${key}」重复了`)
+      seen.add(key)
+      if (x.cred) { if (!get<Credential>('credentials', String(x.cred))) throw bad(`「${key}」引用的凭证不在了`); return { key, cred: String(x.cred), ...(x.part ? { part: String(x.part).slice(0, 30) } : {}), ...(x.note ? { note: String(x.note).slice(0, 80) } : {}) } }
+      return { key, value: String(x.value ?? '').slice(0, 4000), ...(x.note ? { note: String(x.note).slice(0, 80) } : {}) }
+    })
+  }
+  saveTarget(w, { ...d, config: next })
+  // 去掉的项里，是配置这里生成的随机值：凭证一起删（别留一堆没人用的）
+  for (const it of cur.items) {
+    if (!it.cred || next.items.some((x) => x.cred === it.cred)) continue
+    const cr = get<Credential>('credentials', it.cred)
+    if (cr?.meta?.cfg === `${w.id}:${d.id}:${it.key}`) { delSecret(cr.id); del1('credentials', cr.id); for (const e of all<Employee>('employees').filter((x) => x.creds?.includes(cr.id))) put1('employees', { ...e, creds: e.creds!.filter((x) => x !== cr.id) }) }
+  }
+  audit({ via: String(b.by ?? '—'), action: 'workspace.config', target: `${w.name} → ${d.name}：${next.items.map((x) => x.key).join('、') || '清空'}`, level: isProdTarget(d) ? '危险' : '写', result: '成功', how: b.by ? '员工' : '本人' })
+  return projconfig.view({ ...d, config: next })
+})
+// 生成一个随机值当这一项（存成随机密钥凭证，员工和网页都看不到值；主人能查看）
+route('POST', '/api/workspaces/:id/config/:target/gen', async (c) => {
+  const { w, d } = cfgTarget(c)
+  const key = String(c.body?.key ?? '').trim()
+  if (!projconfig.KEY_RE.test(key)) throw bad('配置名：字母、数字、下划线，字母开头')
+  const by = c.body?.by ? get<Employee>('employees', String(c.body.by)) : undefined
+  // 这一项本来就是配置这里生成的：换个新值（同一个凭证），不再多建一个
+  const old = d.config?.items.find((x) => x.key === key)
+  const mine = old?.cred ? get<Credential>('credentials', old.cred) : undefined
+  let cred: Credential
+  if (mine?.meta?.cfg === `${w.id}:${d.id}:${key}`) {
+    const len = Math.max(16, Math.min(128, Number(c.body?.length) || Number(mine.meta.length) || 32))
+    cred = put1('credentials', { ...mine, meta: { ...mine.meta, length: String(len) } })
+    await derived.rotate(cred)
+  } else {
+    let name = `${w.name} · ${d.name} · ${key}`
+    for (let i = 2; all<Credential>('credentials').some((x) => x.name === name); i++) name = `${w.name} · ${d.name} · ${key} (${i})`
+    try { cred = derived.createSecret({ name, length: Number(c.body?.length) || 32, note: `项目配置 ${key}`, env: isProdTarget(d) ? '生产' : '测试', by, ws: w.id }) } catch (e) { throw bad((e as Error).message) }
+    cred = put1('credentials', { ...cred, meta: { ...(cred.meta ?? {}), cfg: `${w.id}:${d.id}:${key}` } })
+  }
+  const items = [...(d.config?.items ?? []).filter((x) => x.key !== key), { key, cred: cred.id }]
+  saveTarget(w, { ...d, config: { ...(d.config ?? {}), items } })
+  audit({ via: by?.name ?? '—', action: 'workspace.config.gen', target: `${w.name} → ${d.name}：${key}（随机 ${Number(c.body?.length) || 32} 位）`, level: '写', result: '成功', how: by ? '员工' : '本人' })
+  return projconfig.view({ ...d, config: { ...(d.config ?? {}), items } })
+})
+route('POST', '/api/workspaces/:id/config/:target/apply', async (c) => {
+  const { w, d } = cfgTarget(c)
+  const r = await projconfig.apply(w, d, { restart: c.body?.restart !== false })
+  audit({ via: String(c.body?.by ?? '—'), action: 'workspace.config.apply', target: `${w.name} → ${d.name}`, level: isProdTarget(d) ? '危险' : '写', result: r.ok ? '成功' : '失败', how: r.lines.join('；').slice(0, 200) })
+  if (!r.ok) throw bad(r.lines.join('\n'))
+  return r
+})
+route('POST', '/api/workspaces/:id/config/:target/reveal', (c) => {
+  needVerify(c)
+  const { w, d } = cfgTarget(c)
+  const it = d.config?.items.find((x) => x.key === String(c.body?.key ?? ''))
+  if (!it) throw new HttpError(404, '没有这一项')
+  audit({ via: '—', action: 'workspace.config.reveal', target: `${w.name} → ${d.name}：${it.key}`, level: '危险', result: '成功', how: '本人（已验证）' })
+  return { value: projconfig.valueOf(it).v }
+})
+
 // ---------- 项目日志（项目 → 日志：扫哪些、交给谁；logwatch.ts） ----------
 route('GET', '/api/workspaces/:id/logwatch', (c) => {
   const w = get<Workspace>('workspaces', c.params.id)

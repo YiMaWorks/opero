@@ -2135,3 +2135,20 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .img-sending .spinner { position: absolute; left: 50%; top: 50%; margin: -9px 0 0 -9px; }
 .img-failed small { display: block; margin-top: 3px; font-size: 11.5px; color: var(--danger); text-align: right; }
 .gen-row { display: flex; gap: 8px; align-items: center; } .gen-row input { flex: 1; min-width: 0; }
+/* 项目 → 配置 */
+.pcfg-hint { margin: 0; padding: 10px 16px 4px; font-size: 12.5px; color: var(--sub); line-height: 1.55; }
+.pcfg-row { display: flex; align-items: center; gap: 8px; padding: 7px 16px; }
+.pcfg-row + .pcfg-row { border-top: 1px solid var(--line); }
+.pcfg-key { flex: 0 0 34%; max-width: 260px; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pcfg-input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid transparent; background: var(--soft); color: var(--text); font-size: 13px; }
+.pcfg-input:focus { outline: none; border-color: var(--primary); background: var(--panel); }
+.pcfg-val.secret { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pcfg-val.secret .mono { font-size: 13px; word-break: break-all; }
+.pcfg-val.secret small { font-size: 11.5px; color: var(--sub); }
+.pcfg-acts { display: flex; gap: 8px; padding-top: 8px; padding-bottom: 10px; }
+.pcfg-form { display: flex; flex-direction: column; gap: 8px; margin: 6px 12px 10px; border-radius: 10px; background: var(--soft); }
+.pcfg-form input { height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 13px; }
+.pcfg-form-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pcfg-form-row > input { flex: 1; min-width: 160px; }
+.pcfg-grow { flex: 1; }
+@media (max-width: 560px) { .pcfg-key { flex-basis: 40%; } }

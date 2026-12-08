@@ -12,6 +12,7 @@ import path from 'node:path'
 import { cfg } from './config.ts'
 import { all, get, kvGet, kvSet, put, uid } from './db.ts'
 import { emit } from './bus.ts'
+import * as projconfig from './projconfig.ts'
 import { notifySafe } from './notifyhub.ts'
 import { audit, empSays, patchMsg, system } from './chat.ts'
 import { execOnEnv } from './ssh.ts'
@@ -359,8 +360,12 @@ async function deployOn(sv: Server, w: Workspace, d: Deploy, r: Release, pkgRid:
     if (!cmd) return { ok: false, code: -1, out: '没设部署命令' }
     sh = `${d.dir ? `mkdir -p ${q(d.dir)} && cd ${q(d.dir)} && ` : ''}${cmd.text}`
   }
+  // 项目配置：部署前写进部署目录（.env 里 Opero 那一段），服务一起来就读得到；部署脚本要是把它删了，部署完再补一次
+  const pre = await projconfig.writeOn(sv, d)
+  if (pre && !pre.ok) return { ok: false, code: -1, out: pre.msg }
   const x = await execOnEnv(sv, sh, env, 60 * 60_000)
-  const out = cmd && !('error' in cmd) ? scrub(x.out, cmd.secrets) : x.out
+  const post = pre && x.code === 0 ? await projconfig.writeOn(sv, d) : null
+  const out = (pre ? `${pre.msg}\n` : '') + (cmd && !('error' in cmd) ? scrub(x.out, cmd.secrets) : x.out) + (post && !post.ok ? `\n${post.msg}` : '')
   return { ok: x.code === 0, code: x.code, out }
 }
 

@@ -307,7 +307,19 @@ export interface Deploy {
   autoRollback?: boolean
   last?: string
   lastOk?: boolean
+  /** 项目配置（这个环境一份）：发布时写进部署目录（默认 .env 里 Opero 管的那一段），也能单独下发（projconfig.ts） */
+  config?: ProjectConfig
 }
+
+export interface ProjectConfig {
+  /** 写到哪（相对部署目录，默认 .env） */
+  file?: string
+  /** env = .env 里 Opero 管的一段（别的行不动）；json = 整个文件是 Opero 写的 */
+  format?: 'env' | 'json'
+  items: ConfigItem[]
+}
+/** 一项：普通值直接存；秘密引用一个凭证（cred），存了好几样的写 part */
+export interface ConfigItem { key: string; value?: string; cred?: string; part?: string; note?: string }
 
 export interface ReleaseStep { k: 'build' | 'checkout' | 'transfer' | 'sign' | 'deploy' | 'health' | 'rollback' | 'store'; s: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; msg?: string; t0?: number; t1?: number }
 /** 一次发布 */
