@@ -141,6 +141,10 @@ export interface Session {
 export interface Workspace {
   id: string
   name: string
+  /** 分组（只是个名字）：「项目」页按它分小标题；没有 = 不分组 */
+  group?: string
+  /** 提交人（名字 + 邮箱）：自动提交、员工提交都用它；没有 = 用员工的名字 */
+  author?: { name: string; email: string }
   /** 项目日志：扫哪些日志、扫到的问题交给谁（项目 → 日志） */
   logWatch?: LogWatch
   provider: 'Codeup' | 'GitHub' | 'Gitea' | 'Gitee' | 'GitLab' | 'Git'
@@ -177,6 +181,12 @@ export interface Deploy {
   /** 发哪个编译组件（编号）；'none' = 不编译，只跑部署命令；不填 = 项目只有一个组件时就是它 */
   build?: string
   sign?: string; health?: string; keep?: number; ai?: 'auto' | 'ask' | 'off'; autoRollback?: boolean; last?: string; lastOk?: boolean
+  /** 能发哪些分支（* 通配）；不设 = 生产只能项目分支、别的不限 */
+  branches?: string[]
+  /** 只发这个目标（编号）发成功过的包 */
+  promoteFrom?: string
+  /** 冻结窗口（毫秒时间戳） */
+  freeze?: { from: number; to: number; note?: string }[]
 }
 /** 编译组件：编号 + 名字（「网页」「安卓」）+ 编译设置 */
 export type BuildComp = BuildCfg & { id: string; name: string }
@@ -192,7 +202,7 @@ export interface BuildCfg {
   pipelineError?: string
   subdir?: string; cmd?: string; versionFile?: string; versionRe?: string; service?: string; file?: string
   spring?: { tool?: 'maven' | 'gradle'; jdk?: 17 | 21; task?: string; jar?: string; dirs?: string[] }
-  yunxiao?: { cred: string; org?: string; pipelineId?: string; image?: string; at?: number }
+  yunxiao?: { cred: string; org?: string; pipelineId?: string; image?: string; at?: number; connection?: string; conn?: { id: string; name: string } }
   github?: { workflow?: string; at?: number }
   local?: { server: string }
 }
@@ -206,6 +216,8 @@ export interface LiveRelease {
   id: string; ws: string; target: string; targetName: string; build?: string; version: string; sha: string; status: 'running' | 'success' | 'failed'
   steps: ReleaseStep[]; note?: string; by: string; emp?: string; sid?: string; rollbackOf?: string; servers?: string[]; pkgName?: string; buildUrl?: string; kept?: boolean
   started: number; ended?: number; error?: string; tail?: string
+  /** 从哪个分支编的；用的是哪次发布的包（fromLabel：uat 0.3.1）；Opero 这台留着包；被 Opero 重启打断 */
+  branch?: string; from?: string; fromLabel?: string; art?: boolean; interrupted?: boolean
 }
 /** 收消息的账号（邮箱 / Slack） */
 export interface InChannel { id: string; kind: 'email' | 'slack'; name: string; cred: string; enabled: boolean; imapHost?: string; imapPort?: number; user?: string; team?: string; status?: 'ok' | 'error'; error?: string; lastSync?: number; convCount?: number }
@@ -233,10 +245,13 @@ export interface LogState { files: Record<string, { ino: string; off: number }>;
 export interface LiveIssue {
   id: string
   title: string
+  /** 项目「待处理」的类别：prod 线上问题（没写 = 它）/ bug 代码问题 / idea 优化建议 / decide 要你定 / todo 没做完 */
+  kind?: 'prod' | 'bug' | 'idea' | 'decide' | 'todo'
+  detail?: string
   server?: string
   workspace?: string
   severity: 'high' | 'mid' | 'low'
-  status: 'new' | 'fixing' | 'fixed' | 'known' | 'ignored'
+  status: 'new' | 'fixing' | 'fixed' | 'known' | 'ignored' | 'later'
   count: number
   first: number
   last: number
@@ -491,7 +506,7 @@ export type Tab = 'chat' | 'people' | 'workspace' | 'apps' | 'me'
 
 export type PageName =
   | 'employees' | 'employee' | 'employeeEdit' | 'memory'
-  | 'workspaces' | 'workspace' | 'workspaceAdd' | 'issues' | 'issue'
+  | 'workspaces' | 'workspace' | 'workspaceAdd' | 'issues' | 'issue' | 'todos'
   | 'apps' | 'servers' | 'server' | 'serverAdd' | 'releases' | 'release' | 'credentials' | 'credentialEdit'
   | 'data' | 'query' | 'triggers' | 'triggerEdit' | 'plugins' | 'audit'
   | 'me' | 'meEdit' | 'settings' | 'system' | 'chatInfo' | 'usage' | 'security' | 'about' | 'habits' | 'customize'

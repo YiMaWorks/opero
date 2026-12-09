@@ -129,7 +129,7 @@ export function LiveHistoryPage({ params, nav }: PageProps) {
 
 // ======================= 问题清单 =======================
 const ST: Record<LiveIssue['status'], { label: string; tone: 'danger' | 'warn' | 'ok' | 'mute' | 'primary' }> = {
-  new: { label: '新问题', tone: 'danger' }, fixing: { label: '在修', tone: 'primary' }, fixed: { label: '已修', tone: 'ok' }, known: { label: '已知', tone: 'mute' }, ignored: { label: '忽略中', tone: 'mute' },
+  new: { label: '新问题', tone: 'danger' }, fixing: { label: '在修', tone: 'primary' }, fixed: { label: '已修', tone: 'ok' }, known: { label: '已知', tone: 'mute' }, ignored: { label: '忽略中', tone: 'mute' }, later: { label: '以后再说', tone: 'mute' },
 }
 const SEV: Record<LiveIssue['severity'], string> = { high: '严重', mid: '一般', low: '轻微' }
 const ago = (ts: number) => { const m = Math.round((Date.now() - ts) / 60000); return m < 1 ? '刚刚' : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.round(m / 60)} 小时前` : `${Math.round(m / 1440)} 天前` }
@@ -455,6 +455,7 @@ function BuildForm({ w, init, onSave, onCancel }: { w: Workspace; init?: BuildCo
               <Field label="组织编号（不填用 Codeup 地址里的）"><input value={b.yunxiao?.org ?? ''} onChange={(e) => up({ yunxiao: { ...(b.yunxiao ?? { cred: '' }), org: e.target.value } })} /></Field>
               <Field label="已有的流水线编号（不填 = 点「生成流水线」新建）"><input value={b.yunxiao?.pipelineId ?? ''} onChange={(e) => up({ yunxiao: { ...(b.yunxiao ?? { cred: '' }), pipelineId: e.target.value } })} /></Field>
               <Field label="构建镜像（不填用 alinux3）" hint="要装很多工具的项目用一个装好工具的镜像"><input value={b.yunxiao?.image ?? ''} onChange={(e) => up({ yunxiao: { ...(b.yunxiao ?? { cred: '' }), image: e.target.value } })} /></Field>
+              <Field label="服务连接" hint="生成流水线时自动挑令牌本人的那条，不行再挨个试；要指定哪条跟员工说"><span className="sub">{b.yunxiao?.connection ? `指定：${b.yunxiao.connection}` : b.yunxiao?.conn ? `${b.yunxiao.conn.name}（自动挑的）` : '生成流水线时自动挑'}</span></Field>
             </>
           )}
           {b.provider === 'github' && <Field label={`工作流文件名（不填用 opero-build-${b.id || '<组件>'}.yml）`}><input value={b.github?.workflow ?? ''} onChange={(e) => up({ github: { ...(b.github ?? {}), workflow: e.target.value } })} placeholder={`opero-build-${b.id || 'web'}.yml`} /></Field>}

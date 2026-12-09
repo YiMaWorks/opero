@@ -46,7 +46,8 @@ export interface BuildCfg {
   /** 发哪个产物文件（默认 node / go / custom：*.tgz，android：*.apk，spring：bundle.tgz） */
   file?: string
   /** 云效：令牌在哪个凭证、组织（默认 Codeup 地址里的）、流水线编号（一键生成后记下）、构建镜像 */
-  yunxiao?: { cred: string; org?: string; pipelineId?: string; image?: string; at?: number }
+  /** connection：指定用哪条 Codeup 服务连接（编号或名字）；conn：生成流水线时实际用的那条 */
+  yunxiao?: { cred: string; org?: string; pipelineId?: string; image?: string; at?: number; connection?: string; conn?: { id: string; name: string } }
   /** GitHub：工作流文件名（默认 opero-build-<组件编号>.yml）、生成时间 */
   github?: { workflow?: string; at?: number }
   /** GitLab CI：生成时间（流水线文件提交进仓库，令牌用项目的 GitLab 凭证） */
@@ -142,7 +143,8 @@ if [ -f "$WP" ]; then
   if [ -n "$GVER" ] && unzip -tq "$GDIR/$GZIP" >/dev/null 2>&1; then sed -i "s#^distributionUrl=.*#distributionUrl=file://$GDIR/$GZIP#" "$WP"; echo "Gradle $GVER 用本地的 $GDIR/$GZIP"
   else echo "Gradle 发行包几个地址都没下好，交给 gradlew 自己下"; fi
 fi`
-const SUMS = 'cd "$ROOT/out" && sha256sum * > /tmp/SHA256SUMS && mv /tmp/SHA256SUMS SHA256SUMS && git -C "$ROOT" rev-parse HEAD > COMMIT && echo "$V" > VERSION && cat SHA256SUMS COMMIT VERSION'
+// 产物校验：编译脚本自己写了 VERSION 就用它的（比如「分支_时间-提交」），没写才用认出来的 $V；SHA256SUMS 只算要发的文件（不算 VERSION / COMMIT，免得写完又被改）
+const SUMS = 'cd "$ROOT/out" && git -C "$ROOT" rev-parse HEAD > COMMIT && { [ -s VERSION ] || echo "$V" > VERSION; } && find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name COMMIT ! -name VERSION -printf \'%f\\n\' | sort | xargs -r -d \'\\n\' sha256sum > "$ROOT/.opero-sums" && mv "$ROOT/.opero-sums" SHA256SUMS && cat SHA256SUMS COMMIT VERSION'
 
 function deployScript(b: BuildCfg, body: string) {
   const svc = (b.service ?? '').replace(/[^A-Za-z0-9@._-]/g, '')
@@ -310,6 +312,16 @@ export async function yunxiaoPipeline(credId: string, org: string, id: string): 
   const yaml = d?.pipelineConfig?.flow ?? d?.content ?? d?.pipelineConfig?.content
   return String(yaml ?? JSON.stringify(d, null, 1)).replaceAll(t, '***').slice(0, 20_000)
 }
+/** 组织里的 Codeup 服务连接，令牌本人的排前面（名字是「<名字>的云效Codeup服务连接」，或者 ownerAccountId 对上） */
+export async function yunxiaoConnections(token: string, org: string): Promise<{ id: string; name: string; mine: boolean }[]> {
+  const list = await yx(token, 'GET', `/oapi/v1/flow/organizations/${org}/serviceConnections?serviceConnectionType=codeup&sericeConnectionType=codeup`)
+  const me = await yx(token, 'GET', '/oapi/v1/platform/user').catch(() => null) as { id?: string; name?: string; nickName?: string } | null
+  const names = [me?.name, me?.nickName].filter((x): x is string => !!x)
+  return (Array.isArray(list) ? list : [])
+    .filter((x: any) => String(x.type ?? '').toLowerCase() === 'codeup' && x.uuid)
+    .map((x: any) => ({ id: String(x.uuid), name: String(x.name ?? x.uuid), mine: (!!me?.id && x.ownerAccountId === me.id) || names.some((n) => String(x.name ?? '').startsWith(`${n}的`)) }))
+    .sort((a, b) => Number(b.mine) - Number(a.mine))
+}
 const yxToken = (b: BuildCfg) => { const t = b.yunxiao?.cred ? getSecret(b.yunxiao.cred) : undefined; if (!t) throw new Error('云效的令牌没配（凭证的值填云效个人访问令牌）'); return t }
 
 function yunxiaoYaml(w: Workspace, b: BuildComp, repo: { path: string; https: string }, connection: string): string {
@@ -372,15 +384,28 @@ export async function generate(w: Workspace, b: BuildComp): Promise<BuildComp> {
     if (!repo) throw new Error('云效流水线要用 Codeup 的仓库')
     const token = yxToken(b)
     const org = b.yunxiao?.org || repo.org
-    const conns = await yx(token, 'GET', `/oapi/v1/flow/organizations/${org}/serviceConnections?serviceConnectionType=codeup&sericeConnectionType=codeup`)
-    const conn = (Array.isArray(conns) ? conns : []).find((x: any) => String(x.type ?? '').toLowerCase() === 'codeup' && x.uuid)
-    if (!conn) throw new Error('云效组织里没有 Codeup 服务连接：在云效「流水线 → 服务连接」里建一个')
-    const yaml = yunxiaoYaml(w, b, repo, conn.uuid)
     const name = `Opero · ${w.name} · ${b.name}`.slice(0, 60)
-    const id = b.yunxiao?.pipelineId
-      ? (await yx(token, 'PUT', `/oapi/v1/flow/organizations/${org}/pipelines/${b.yunxiao.pipelineId}`, { name, content: yaml }), b.yunxiao.pipelineId)
-      : String(await yx(token, 'POST', `/oapi/v1/flow/organizations/${org}/pipelines`, { name, content: yaml }))
-    return { ...b, yunxiao: { ...b.yunxiao!, org, pipelineId: id, at: Date.now() } }
+    // 服务连接：指定了用指定的；没指定先挑令牌本人的，再一条条试（组织里常有好几条，别人的令牌用不了）
+    const conns = await yunxiaoConnections(token, org)
+    const pinned = b.yunxiao?.connection
+    const tryList = pinned ? conns.filter((x) => x.id === pinned || x.name === pinned) : conns
+    if (pinned && !tryList.length) throw new Error(`云效组织里没有服务连接「${pinned}」。有：${conns.map((x) => `${x.name}（${x.id}）`).join('、') || '没有'}`)
+    if (!tryList.length) throw new Error('云效组织里没有 Codeup 服务连接：在云效「流水线 → 服务连接」里建一个')
+    const errs: string[] = []
+    for (const conn of tryList) {
+      const yaml = yunxiaoYaml(w, b, repo, conn.id)
+      try {
+        const id = b.yunxiao?.pipelineId
+          ? (await yx(token, 'PUT', `/oapi/v1/flow/organizations/${org}/pipelines/${b.yunxiao.pipelineId}`, { name, content: yaml }), b.yunxiao.pipelineId)
+          : String(await yx(token, 'POST', `/oapi/v1/flow/organizations/${org}/pipelines`, { name, content: yaml }))
+        return { ...b, yunxiao: { ...b.yunxiao!, org, pipelineId: id, at: Date.now(), conn: { id: conn.id, name: conn.name } } }
+      } catch (e) {
+        const m = (e as Error).message
+        errs.push(`${conn.name}（${conn.id}）：${m}`)
+        if (!/服务连接|serviceConnection|权限|permission|forbidden|403/i.test(m)) break // 不是服务连接的问题，换一条也没用
+      }
+    }
+    throw new Error(`云效流水线建不出来：\n${errs.join('\n')}${!pinned && conns.length > 1 ? `\n可以指定用哪条服务连接（build_set 的 connection）：${conns.map((x) => `${x.name}（${x.id}）`).join('、')}` : ''}`)
   }
   if (b.provider === 'github') {
     const file = workflowOf(b)
@@ -445,14 +470,15 @@ ${body}
 export interface BuildRun { url?: string; dir: string; version: string; commit: string; files: string[] }
 type Step = (msg: string) => void
 
-export async function run(w: Workspace, b: BuildComp, rid: string, sha: string, step: Step): Promise<BuildRun> {
+/** branch：这次从哪个分支编（流水线按它跑；本地编直接拉 sha） */
+export async function run(w: Workspace, b: BuildComp, rid: string, sha: string, step: Step, branch?: string): Promise<BuildRun> {
   const dir = path.join(cfg.data, 'releases', rid)
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   const mode = await decideWhere(w, b, step)
   if (mode === 'local') await runLocal(w, { ...b, local: { server: b.local?.server || w.server || 'local' } }, rid, sha, dir, step)
-  else if (b.provider === 'yunxiao') await runYunxiao(w, b, dir, step)
-  else if (b.provider === 'github') await runGithub(w, b, rid, dir, step)
-  else if (b.provider === 'gitlab') await pipes.gitlabRun(w, b.id, rid, dir, step, unpack)
+  else if (b.provider === 'yunxiao') await runYunxiao(w, b, dir, step, branch || w.branch)
+  else if (b.provider === 'github') await runGithub(w, b, rid, dir, step, branch || w.branch)
+  else if (b.provider === 'gitlab') await pipes.gitlabRun(w, b.id, rid, dir, step, unpack, branch || w.branch)
   else if (b.provider === 'jenkins') await pipes.jenkinsRun(w, b.jenkins!.cred, pipes.jenkinsJob(w, b, b.jenkins?.job), sha, rid, dir, step, unpack)
   else throw new Error('没有可用的流水线')
   return verify(dir)
@@ -548,13 +574,13 @@ function unzip(buf: Buffer, dir: string) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-async function runYunxiao(w: Workspace, b: BuildComp, dir: string, step: Step) {
+async function runYunxiao(w: Workspace, b: BuildComp, dir: string, step: Step, branch: string) {
   const token = yxToken(b)
   const org = b.yunxiao?.org || codeupRepo(w.repo)?.org
   const id = b.yunxiao?.pipelineId
   if (!org || !id) throw new Error('还没生成云效流水线：在项目「编译」里点「生成流水线」')
   const repo = codeupRepo(w.repo)
-  const params = repo && w.branch ? { params: JSON.stringify({ runningBranchs: { [repo.https]: w.branch } }) } : {}
+  const params = repo && branch ? { params: JSON.stringify({ runningBranchs: { [repo.https]: branch } }) } : {}
   const run = Number(await yx(token, 'POST', `/oapi/v1/flow/organizations/${org}/pipelines/${id}/runs`, params))
   step(`云效第 ${run} 次运行`)
   const t0 = Date.now()
@@ -589,7 +615,7 @@ async function runYunxiao(w: Workspace, b: BuildComp, dir: string, step: Step) {
   }
 }
 
-async function runGithub(w: Workspace, b: BuildComp, rid: string, dir: string, step: Step) {
+async function runGithub(w: Workspace, b: BuildComp, rid: string, dir: string, step: Step, branch: string) {
   const m = w.repo.replace(/\.git$/, '').match(/github\.com[/:]([^/]+\/[^/]+)$/)
   if (!m) throw new Error('GitHub Actions 要用 GitHub 的仓库')
   const repo = m[1]
@@ -603,7 +629,7 @@ async function runGithub(w: Workspace, b: BuildComp, rid: string, dir: string, s
     return r.status === 204 ? null : r.json()
   }
   const since = new Date(Date.now() - 5000).toISOString()
-  await gh('POST', `/repos/${repo}/actions/workflows/${file}/dispatches`, { ref: w.branch || 'main', inputs: { release: rid } })
+  await gh('POST', `/repos/${repo}/actions/workflows/${file}/dispatches`, { ref: branch || 'main', inputs: { release: rid } })
   let runId = 0
   for (let i = 0; i < 20 && !runId; i++) {
     await sleep(5000)
@@ -655,7 +681,8 @@ async function runLocal(w: Workspace, b: BuildComp, rid: string, sha: string, di
   const asAi = sv.id === 'local' && !!cfg.aiUser
   const r = asAi
     ? await hosts.runAiOn(hosts.LOCAL, 'bash', ['-c', script(b, codeOf(w, b))], { env: { ...env, OPERO_CACHE: path.posix.join(hosts.workRoot(h), '.build-cache') }, cwd: src, timeoutMs: 60 * 60_000 })
-    : await execOnEnv(sv, script(b, codeOf(w, b)), env, 60 * 60_000, src)
+    // Opero 这台、没单独的 AI 用户（开发环境）：缓存也放工作目录（默认的 /root 不是 root 跑写不了）
+    : await execOnEnv(sv, script(b, codeOf(w, b)), sv.id === 'local' ? { ...env, OPERO_CACHE: path.posix.join(hosts.workRoot(h), '.build-cache') } : env, 60 * 60_000, src)
   fs.writeFileSync(path.join(dir, 'BUILD.log'), r.out.slice(-200_000))
   if (r.code !== 0) throw new Error(`编译失败（退出码 ${r.code}）：\n${failLog(r.out) || r.out.slice(-600)}`)
   const tgz = path.posix.join(base, 'out.tgz')

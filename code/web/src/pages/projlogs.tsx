@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { ScrollText, X } from 'lucide-react'
 import type { LiveIssue, LogRule, LogState, LogWatch, ProjectLog, Workspace } from '../types'
-import { useStore } from '../store'
+import { toast, useStore } from '../store'
 import { api, call, liveEvents } from '../live'
 import { Empty, Section, Tag, Toggle } from '../components/ui'
 import { PathInput } from '../components/PathPicker'
@@ -12,10 +12,10 @@ import type { Nav } from './nav'
 const KIND: Record<ProjectLog['kind'], string> = { file: '文件', dir: '目录', service: '系统服务', docker: 'docker 容器' }
 const LV: Record<LogRule['level'], { name: string; tone: 'danger' | 'warn' | 'mute' }> = { critical: { name: '严重', tone: 'danger' }, high: { name: '错误', tone: 'warn' }, normal: { name: '一般', tone: 'mute' } }
 const ST: Record<LiveIssue['status'], { name: string; tone: 'danger' | 'warn' | 'ok' | 'mute' | 'info' }> = {
-  new: { name: '新的', tone: 'danger' }, fixing: { name: '员工在处理', tone: 'info' }, fixed: { name: '修好了', tone: 'ok' }, known: { name: '已知', tone: 'mute' }, ignored: { name: '忽略', tone: 'mute' },
+  new: { name: '新的', tone: 'danger' }, fixing: { name: '员工在处理', tone: 'info' }, fixed: { name: '修好了', tone: 'ok' }, known: { name: '已知', tone: 'mute' }, ignored: { name: '忽略', tone: 'mute' }, later: { name: '以后再说', tone: 'mute' },
 }
 const ago = (t?: number) => {
-  if (!t) return '还没扫'
+  if (!t) return '还没扫过'
   const m = (Date.now() - t) / 60_000
   return m < 1 ? '刚扫过' : m < 60 ? `${Math.round(m)} 分钟前扫过` : m < 1440 ? `${Math.round(m / 60)} 小时前扫过` : `${Math.round(m / 1440)} 天前扫过`
 }
@@ -53,13 +53,24 @@ export function ProjectLogsSection({ w, nav }: { w: Workspace; nav: Nav }) {
     return !!r
   }
   const svName = (id: string) => servers.find((s) => s.id === id)?.name ?? id
+  // 开 / 关：开了以后按每条日志实际谁在读来说（装了 Agent 的是那台的 Agent 实时读，只用 SSH 的才每分钟读一次）
+  const turn = async (on: boolean) => {
+    if (!(await save({ on }, on ? undefined : '不扫了'))) return
+    if (!on) return
+    const nv = await api<View>('GET', `/api/workspaces/${w.id}/logwatch`).catch(() => null)
+    if (nv) setV(nv)
+    const slow = [...new Set((nv?.watch.logs ?? []).filter((l) => nv?.modes?.[l.id] === 'poll').map((l) => svName(l.server)))]
+    toast(slow.length ? `开始扫了：${slow.join('、')} 只用 SSH 接入（或 Agent 要升级），每分钟读一次；别的服务器由 Agent 实时读` : '开始扫了：由服务器上的 Agent 实时读新增的日志，2 秒内发现')
+  }
   // 负责的员工：这个项目的员工排前面
   const mine = emps.filter((e) => e.workspace === w.id)
   const others = emps.filter((e) => e.workspace !== w.id)
   const scan = async () => { setScanning(true); const r = await call<{ scanned: number; handed: number; live: number }>('POST', `/api/workspaces/${w.id}/logwatch/scan`, undefined, '扫过了'); setScanning(false); if (r) api<View>('GET', `/api/workspaces/${w.id}/logwatch`).then(setV).catch(() => {}) }
   const open = v.issues.filter((i) => i.status === 'new' || i.status === 'fixing')
   return (
-    <Section title="日志" right={<span className="pl-head">{lw.logs.length > 0 && <button className="btn ghost sm" disabled={scanning} onClick={scan}>{scanning ? '在扫…' : '现在扫一次'}</button>}<Toggle label="扫日志" on={lw.on} onChange={(on) => save({ on }, on ? '开始扫了：每分钟读一次新增的日志' : '不扫了')} /></span>}>
+    <Section title="日志" right={<span className="pl-head">{lw.logs.length > 0 && <button className="btn ghost sm" disabled={scanning} onClick={scan}>{scanning ? '在扫…' : '现在扫一次'}</button>}<span className={'pl-onoff' + (lw.on ? ' on' : '')}>{lw.on ? '自动扫描开着' : '自动扫描关着'}</span><Toggle label="自动扫描" on={lw.on} onChange={turn} /></span>}>
+      {/* 登记了日志但没开：一眼看得出（以前只有一个没字的开关，看不出是关着的） */}
+      {!lw.on && lw.logs.length > 0 && <div className="pl-off">自动扫描关着：下面的日志现在不会扫，出了错也不会进待处理。点右上角的开关打开，或者跟员工说「打开日志扫描」</div>}
       {/* 交给谁 */}
       <div className="lrow">
         <span className="row-main"><span className="row-title">扫到的问题交给</span><span className="row-sub">它查原因、修，修好标「已修好」；新的严重问题、修好又出现才提醒你</span></span>

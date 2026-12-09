@@ -220,6 +220,10 @@ export interface KbDoc { id: string; name: string; kind: string; updated: string
 export interface Workspace {
   id: string
   name: string
+  /** 分组（只是个名字，项目多了好找；没有 = 不分组）。项目挂上名字分组就有，组里没项目就没了 */
+  group?: string
+  /** 提交人：Opero 自动提交 / 撤销 / 变基都用它，也写进仓库的本地 git 配置（员工自己提交也是它）；没设 = 用员工的名字 */
+  author?: { name: string; email: string }
   provider: string
   repo: string
   branch: string
@@ -309,7 +313,14 @@ export interface Deploy {
   lastOk?: boolean
   /** 项目配置（这个环境一份）：发布时写进部署目录（默认 .env 里 Opero 管的那一段），也能单独下发（projconfig.ts） */
   config?: ProjectConfig
+  /** 能发哪些分支（可以带 *，比如 dev_*）；不设 = 生产只能发项目分支，别的环境什么分支都行 */
+  branches?: string[]
+  /** 只能发这个发布目标（编号）发成功过的包，不从分支现编（比如生产只发 uat 验证过的那一份） */
+  promoteFrom?: string
+  /** 冻结窗口：这些时间段里不让发（员工发要主人本人确认；回滚不拦） */
+  freeze?: Freeze[]
 }
+export interface Freeze { from: number; to: number; note?: string }
 
 export interface ProjectConfig {
   /** 写到哪（相对部署目录，默认 .env） */
@@ -347,6 +358,15 @@ export interface Release {
   buildUrl?: string
   /** 每台上这个版本的包还留着（能回滚） */
   kept?: boolean
+  /** 从哪个分支编的（回滚 / 用别处的包 = 那次的分支） */
+  branch?: string
+  /** 用的是别的发布（编号）的包，没重新编；fromLabel 给人看（uat 0.3.1） */
+  from?: string
+  fromLabel?: string
+  /** Opero 这台留着这次编出来的产物（data/artifacts/<编号>），别的环境能直接拿去发 */
+  art?: boolean
+  /** Opero 重启打断的 */
+  interrupted?: boolean
   started: number
   ended?: number
   error?: string
@@ -357,11 +377,16 @@ export interface Release {
 export interface Issue {
   id: string
   title: string
+  /** 哪一类（项目的「待处理」）：prod 线上问题（日志扫出来的，没写 = 它）/ bug 代码里的问题 / idea 优化建议 / decide 要主人定的 / todo 没做完的 */
+  kind?: 'prod' | 'bug' | 'idea' | 'decide' | 'todo'
+  /** 说明：在哪、怎么复现、建议怎么改（Markdown） */
+  detail?: string
   /** 哪台服务器 / 哪个项目 */
   server?: string
   workspace?: string
   severity: 'high' | 'mid' | 'low'
-  status: 'new' | 'fixing' | 'fixed' | 'known' | 'ignored'
+  /** new 待处理 / fixing 交给员工了 / fixed 处理好了 / known 已知 / ignored 不用修（有 ignoreUntil 的是暂时忽略）/ later 以后再说（到 ignoreUntil 回到待处理） */
+  status: 'new' | 'fixing' | 'fixed' | 'known' | 'ignored' | 'later'
   count: number
   first: number
   last: number

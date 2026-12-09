@@ -1056,6 +1056,14 @@ button.file-card:hover { border-color: var(--primary); }
 .pend.busy { opacity: .6; }
 .pend.err { border-color: var(--danger, #D92D20); color: var(--danger, #D92D20); }
 .pend button { position: absolute; top: 2px; right: 4px; border: 0; background: none; color: var(--sub); font-size: 16px; cursor: pointer; line-height: 1; }
+/* 图片：只放缩略图，右上角圆形 ×，传的时候中间转圈 */
+.pend.pend-img { padding: 0; width: 64px; height: 64px; max-width: none; overflow: hidden; justify-content: center; }
+.pend.pend-img img { width: 100%; height: 100%; border-radius: 9px; }
+.pend.pend-img.busy { opacity: 1; }
+.pend.pend-img.busy img { opacity: .55; }
+.pend.pend-img .spinner { position: absolute; }
+.pend.pend-img button { top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%; background: rgba(0, 0, 0, .55); color: #fff; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; }
+.pend-err { position: absolute; left: 0; right: 0; bottom: 0; background: var(--danger, #D92D20); color: #fff; font-size: 10.5px; text-align: center; padding: 1px 0; }
 
 /* 用量：最近 30 天的柱子 */
 .usage-days { display: flex; align-items: flex-end; gap: 4px; height: 120px; }
@@ -1805,7 +1813,7 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .rel-env-where { margin-left: auto; font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .rel-recent { margin: 14px 16px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
 .rel-recent-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--line-soft); }
-.rel-rec { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; border: 0; border-top: 1px solid var(--line-soft); background: none; font: inherit; font-size: 13px; color: var(--text); text-align: left; cursor: pointer; }
+.rel-rec { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 10px; width: 100%; padding: 9px 12px; border: 0; border-top: 1px solid var(--line-soft); background: none; font: inherit; font-size: 13px; color: var(--text); text-align: left; cursor: pointer; }
 .rel-rec:first-of-type { border-top: 0; }
 .rel-rec:hover { background: var(--soft); }
 .rel-rec-when { color: var(--faint); font-size: 12px; }
@@ -1852,7 +1860,8 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
   .rel-rec-ver { grid-row: 1; grid-column: 2; }
   .rel-rec-st { grid-row: 1; grid-column: 3; }
   .rel-rec-when { grid-row: 2; grid-column: 1; }
-  .rel-rec-plat { grid-row: 2; grid-column: 2 / 4; justify-self: end; }
+  .rel-rec-plat { grid-row: 2; grid-column: 3; justify-self: end; }
+  .rel-rec-br { grid-row: 2; grid-column: 2; justify-self: end; }
   .ws-emp { padding: 12px 14px; }
   .ws-where > div { flex-wrap: wrap; }
   .ws-where-k { width: auto; }
@@ -2152,3 +2161,64 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .pcfg-form-row > input { flex: 1; min-width: 160px; }
 .pcfg-grow { flex: 1; }
 @media (max-width: 560px) { .pcfg-key { flex-basis: 40%; } }
+
+/* ===== 项目分组（components/GroupPicker.tsx）：项目页标题旁的分组标签、右键菜单、「项目」页按分组分块 ===== */
+.grp-chip { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; color: var(--sub); background: var(--hover); vertical-align: middle; }
+.grp-chip:hover { color: var(--text); }
+.grp-chip.empty { background: none; border: 1px dashed var(--line); color: var(--faint); }
+.grp-menu { width: 220px; }
+.grp-menu-title { padding: 6px 12px 6px; font-size: 12px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grp-menu button { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.grp-menu button.on { color: var(--primary); font-weight: 600; }
+.grp-menu button small { font-size: 11px; color: var(--faint); font-weight: 400; }
+.grp-menu-new { padding: 4px 6px; }
+.grp-menu-new input { width: 100%; box-sizing: border-box; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 13px; }
+.grp-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 16px 0; font-size: 12.5px; color: var(--faint); }
+.grp-head { display: flex; align-items: center; gap: 6px; padding: 12px 16px 0; font-size: 14px; font-weight: 650; }
+.grp-head small { font-size: 12px; font-weight: 400; color: var(--faint); }
+.grp-fold { display: inline-flex; padding: 2px; border-radius: 4px; color: var(--faint); transition: transform .15s; }
+.grp-fold:hover { background: var(--hover); color: var(--text); }
+.grp-head.closed .grp-fold { transform: rotate(-90deg); }
+@media (max-width: 760px) { .grp-head { padding: 10px 12px 0; } .grp-note { padding: 4px 12px 0; } }
+
+/* ===== 发布：分支 / 用验证过的包 / 冻结窗口（pages/release.tsx ReleaseSheet、guardText；components/cards.tsx 发布卡片） ===== */
+.rel-rec-br { font-size: 11.5px; color: var(--sub); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rel-env-guard { font-size: 12px; color: var(--sub); padding: 0 0 2px; }
+.rel-env-guard.frozen { color: var(--warn); font-weight: 600; }
+.rel-dlg-rule { margin-left: 8px; font-weight: 400; color: var(--faint); font-size: 12px; }
+.rel-branch { width: 100%; max-width: 420px; }
+.rel-branch-fixed { display: inline-block; padding: 6px 10px; border-radius: 8px; background: var(--soft); font-size: 13px; }
+.rel-rb-tgt { font-size: 12px; padding: 1px 7px; border-radius: 6px; background: var(--soft); color: var(--sub); }
+.rel2-src { font-size: 12px; color: var(--sub); }
+.rel-rb.promo { grid-template-columns: auto auto auto minmax(0, 1fr); }
+.rel-rb.promo .rel-commit-who { text-align: right; }
+.rel-rb.promo .tag { margin-left: 8px; }
+
+/* ===== 项目的待处理（pages/todos.tsx；会话右下角项目旁边的按钮 TodoButton） ===== */
+.todo-btn em { font-style: normal; margin-left: 4px; min-width: 16px; padding: 0 5px; border-radius: 9px; background: var(--warn); color: #fff; font-size: 11px; font-weight: 700; line-height: 16px; display: inline-block; text-align: center; }
+.todo-hint { margin: 0; padding: 10px 16px 0; font-size: 12.5px; color: var(--sub); }
+.todo-tabs { display: flex; flex-direction: column; gap: 8px; }
+.todo-batch { margin: 0 12px 8px; padding: 10px 12px; border: 1px solid var(--primary); border-radius: 10px; background: var(--primary-soft); display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.todo-give { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.todo-give input { flex: 1; min-width: 160px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; }
+.todo-list { display: flex; flex-direction: column; gap: 6px; padding: 0 12px 8px; }
+.todo { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.todo.sel { border-color: var(--primary); }
+.todo-row { display: flex; align-items: flex-start; gap: 9px; padding: 9px 11px; cursor: pointer; }
+.todo-row input[type=checkbox] { margin-top: 3px; }
+.todo-sev { flex: none; width: 4px; align-self: stretch; border-radius: 2px; background: var(--line); }
+.todo-sev.s-high { background: var(--danger, #D92D20); } .todo-sev.s-mid { background: var(--warn); } .todo-sev.s-low { background: var(--line); }
+.todo-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.todo-title { display: flex; align-items: baseline; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.todo-title .tag { flex: none; }
+.todo-main small { font-size: 11.5px; color: var(--faint); }
+.todo-body { padding: 0 12px 11px 27px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.todo-detail { padding: 8px 10px; border-radius: 8px; background: var(--soft); max-height: 320px; overflow: auto; }
+.todo-note { margin: 0; font-size: 12px; color: var(--sub); }
+.todo-foot { padding: 4px 16px 12px; font-size: 12px; color: var(--faint); }
+.run-foot-todo { color: var(--warn); font-weight: 600; }
+
+/* 项目页「日志」：自动扫描开没开写成字（pages/projlogs.tsx） */
+.pl-onoff { font-size: 12.5px; color: var(--faint); margin-right: 6px; }
+.pl-onoff.on { color: var(--ok, #12B76A); }
+.pl-off { margin: 8px 12px; padding: 8px 12px; border-radius: 8px; background: var(--warn-soft, rgba(247, 144, 9, .12)); color: var(--warn); font-size: 12.5px; }

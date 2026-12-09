@@ -18,6 +18,7 @@ import { IconBack, IconBell, IconBellOff, IconChevron, IconFlow, IconImage, Icon
 import { projColor } from '../projColor'
 import { ImageViewer, canCopyImage, canShare, copyImage, downloadFile, shareFile } from './FileView'
 import { GripVertical } from 'lucide-react'
+import { TodoButton } from '../pages/todos'
 
 interface Props {
   session: Session
@@ -30,6 +31,8 @@ interface Props {
   onSettings: () => void
   /** 「···」：右边滑出「聊天信息」（和员工资料一样从右边出来） */
   onMore: () => void
+  /** 切到另一个会话（转发：放进对方输入框后跳过去） */
+  onOpenSession?: (sid: string) => void
 }
 
 const EMPTY: Message[] = []
@@ -63,6 +66,8 @@ function setCtxOff(k: string) {
 }
 type Pend = { key: string; name: string; image: boolean; preview?: string; busy: boolean; err?: string; att?: QAtt }
 const pendDrafts = new Map<string, Pend[]>()
+/** 还在传的附件：点发送时等它们传完再一起发（不让人再点一次） */
+const pendUploads = new Map<string, Promise<unknown>>()
 
 /** 发布卡片往下挪：发布要好几分钟，员工发起以后接着说完话、这一轮结束了它才发完，按发起的时间排会夹在中间。
  *  显示时把它挪到后面员工 / 系统的消息之后——在发的一直挪到最下面；发完的只挪过发完之前的消息；碰到你说的话就停（你说的话后面的事照时间排）。 */
@@ -84,7 +89,7 @@ export const isPendingCard = (m: Message) => !!m.card && m.card.state === 'open'
 /** 不处理也能让它走的那个按钮：以后再说 / 不行（确认）/ 忽略 7 天（问题）；以前的卡片没有就用「以后再说」（后台也认） */
 export const dismissOf = (c: NonNullable<Message['card']>) => c.actions.find((a) => a.id === 'later') ?? c.actions.find((a) => a.id === 'deny') ?? c.actions.find((a) => a.id === 'ignore') ?? { id: 'later', label: '以后再说', style: 'ghost' as const }
 
-export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile, onSearch, onSettings, onMore }: Props) {
+export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile, onSearch, onSettings, onMore, onOpenSession }: Props) {
   const touchKb = mobile || (typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches && !window.matchMedia('(pointer: fine)').matches)
   const emp = useStore((s) => s.employees.find((e) => e.id === session.employee))
   const raw = useStore((s) => s.messages[session.id] ?? EMPTY)
@@ -123,6 +128,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
   const listRef = useRef<HTMLDivElement>(null)
   const stuck = useRef(true)
   const mInput = useRef<HTMLTextAreaElement>(null)
+  const dInput = useRef<HTMLTextAreaElement>(null)
   const [text, setText] = useState(() => loadDrafts()[session.id] ?? '')
   // 手机多行输入框跟着内容长高（最多 6 行，再多就在框里滚）
   useEffect(() => {
@@ -220,8 +226,8 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
 
   if (!emp) return null
   const codex = /codex/i.test(emp.executor)
-  const readyAtts = pend.filter((p) => p.att)
-  const canSend = !!text.trim() || readyAtts.length > 0
+  // 附件在传也能点发送：等它们传完一起发
+  const canSend = !!text.trim() || pend.some((p) => !p.err)
   /** mode = queue：员工在干活就排队；auto：能插话就插话，插不进去就排队 */
   const send = async (mode: 'auto' | 'queue' = 'auto') => {
     const t = text.trim()
@@ -232,16 +238,23 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
       setText('')
       return
     }
-    if (pend.some((p) => p.busy)) { toast('附件还在传，等一下'); return }
-    if (!t && !readyAtts.length) return
+    if (!t && !pend.length) return
     toBottom()
     setSending(true)
+    // 附件还在传：等传完再一起发（图片放进来就开始传，多半打完字已经传好了）
+    const busy = pend.filter((p) => p.busy).map((p) => pendUploads.get(p.key)).filter(Boolean)
+    if (busy.length) await Promise.all(busy)
+    const now = pendDrafts.get(session.id) ?? []
+    if (now.some((p) => p.err)) { setSending(false); toast('有附件没传上去：点 × 去掉它，或者重新放一次'); return }
+    const atts = now.filter((p) => p.att)
+    if (!t && !atts.length) { setSending(false); return }
     const r = await call<{ queued?: { id: string }; sent?: boolean }>('POST', `/api/sessions/${session.id}/messages`, {
-      text: t, files: readyAtts.map((p) => ({ id: p.att!.id, w: p.att!.w, h: p.att!.h })), mode,
+      text: t, files: atts.map((p) => ({ id: p.att!.id, w: p.att!.w, h: p.att!.h })), mode,
     })
     setSending(false)
     if (!r) return
     setText('')
+    for (const p of now) if (p.preview?.startsWith('blob:')) URL.revokeObjectURL(p.preview)
     setPend([])
     if (r.queued) toast('已排队：这一轮做完按顺序发')
   }
@@ -255,39 +268,32 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
   const addPending = async (blob: Blob, name: string, image: boolean, preview?: string, w?: number, h?: number) => {
     const key = Math.random().toString(36).slice(2)
     setPend((p) => [...p, { key, name, image, preview, busy: true }])
-    const r = await upload(session.id, blob, name, { w, h })
+    const job = upload(session.id, blob, name, { w, h })
+    pendUploads.set(key, job)
+    const r = await job.finally(() => pendUploads.delete(key))
     setPend((p) => p.map((x) => (x.key !== key ? x : r?.att ? { ...x, busy: false, att: r.att } : { ...x, busy: false, err: '传失败了' })))
     return { key, att: r?.att }
   }
   const dropPending = (key: string) => {
     const x = pend.find((p) => p.key === key)
     if (x?.att) call('DELETE', `/api/sessions/${session.id}/files/${encodeURIComponent(x.att.id)}`)
+    if (x?.preview?.startsWith('blob:')) URL.revokeObjectURL(x.preview)
     setPend((p) => p.filter((y) => y.key !== key))
   }
-  // 发图片：先过图片编辑器（裁剪 / 旋转 / 调色 / 压缩），一次选多张就一张张来；发文件不编辑。
-  // 编辑器上点的是「发送」：图片马上出现在聊天里（半透明 + 转圈），后台传完就发出去，不用再点一次发送；输入框里写了一半的字不动
-  const sendImages = async (files: File[]) => {
+  // 图片：先过图片编辑器（裁剪 / 旋转 / 调色 / 压缩），点「好了」放进输入框上面（可以好几张），跟着写的说明一起发；
+  // 放进来就开始在后台传，打完字点发送时多半已经传好了（没传完就等它传完再发，不用再点一次）
+  const attachImages = async (files: File[]) => {
     if (!files.length) return
     if (!LIVE) {
       for (const f of files) { const url = await fileToDataUrl(f); const { w, h } = await imageSize(url); sendFile(session.id, f.name, true, { size: f.size, url, w, h }) }
       return
     }
-    toBottom()
-    const items = await Promise.all(files.map(async (f) => {
+    for (const f of files) {
       const url = URL.createObjectURL(f) // 预览用 blob 地址，不转 base64（大图在手机上转一次要好几百毫秒）
       const { w, h } = await imageSize(url)
-      const tmp = `tmp-${Math.random().toString(36).slice(2)}`
-      append(session.id, { id: tmp, from: 'me', kind: 'file', spinning: true, file: { name: f.name, size: `${Math.max(1, Math.round(f.size / 1024))} KB`, ext: f.name.split('.').pop() ?? 'jpg', image: true, url, w, h } })
-      return { f, w, h, tmp }
-    }))
-    const ups = await Promise.all(items.map((x) => upload(session.id, x.f, x.f.name, { w: x.w, h: x.h }).then((r) => ({ ...x, att: r?.att }))))
-    const ok = ups.filter((x) => x.att)
-    const r = ok.length ? await call<{ queued?: { id: string } }>('POST', `/api/sessions/${session.id}/messages`, { text: '', files: ok.map((x) => ({ id: x.att!.id, w: x.att!.w, h: x.att!.h })), mode: 'auto' }) : null
-    // 真的消息经实时推送回来；本地占位的去掉（没发出去的留着标「没发出去」）
-    const gone = new Set((r ? ok : []).map((x) => x.tmp))
-    set((st) => ({ messages: { ...st.messages, [session.id]: (st.messages[session.id] ?? []).filter((m) => !gone.has(m.id)).map((m) => (items.some((x) => x.tmp === m.id) ? { ...m, spinning: false, text: '没发出去' } : m)) } }))
-    if (!r || ok.length < items.length) toast('有图片没发出去：网络不好的话等一下再发')
-    else if (r.queued) toast('已排队：这一轮做完按顺序发')
+      void addPending(f, f.name, true, url, w, h)
+    }
+    dInput.current?.focus() // 电脑上回到输入框接着写说明（手机不抢键盘）
   }
   const attach = async (kind: string) => {
     setSheet(null)
@@ -299,7 +305,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
       input.click()
       return
     }
-    sendImages(await pickImages({ multiple: kind !== '拍照', capture: kind === '拍照', title: kind === '截图' ? '编辑截图' : '编辑图片', okText: '发送', maxSize: 1600 }))
+    attachImages(await pickImages({ multiple: kind !== '拍照', capture: kind === '拍照', title: kind === '截图' ? '编辑截图' : '编辑图片', okText: '好了', maxSize: 1600 }))
   }
   // 电脑上直接粘贴截图：也先过编辑器
   const onPaste = async (e: React.ClipboardEvent) => {
@@ -307,8 +313,8 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
     if (!imgs.length) return
     e.preventDefault()
     const out: File[] = []
-    for (const f of imgs) { const r = await editImage(f, { title: '编辑截图', okText: '发送', maxSize: 1600 }); if (r) out.push(r) }
-    sendImages(out)
+    for (const f of imgs) { const r = await editImage(f, { title: '编辑截图', okText: '好了', maxSize: 1600 }); if (r) out.push(r) }
+    attachImages(out)
   }
 
   return (
@@ -324,10 +330,10 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
         const imgs = files.filter((f) => f.type.startsWith('image/'))
         for (const f of files.filter((x) => !x.type.startsWith('image/'))) { if (LIVE) addPending(f, f.name, false); else sendFile(session.id, f.name, false, { size: f.size }, f) }
         const out: File[] = []
-        for (const f of imgs) { const r = await editImage(f, { title: '编辑图片', okText: '发送', maxSize: 1600 }); if (r) out.push(r) }
-        if (out.length) sendImages(out)
+        for (const f of imgs) { const r = await editImage(f, { title: '编辑图片', okText: '好了', maxSize: 1600 }); if (r) out.push(r) }
+        if (out.length) attachImages(out)
       }}>
-      {dragging && <div className="drop-hint">松开就发：图片先裁剪，文件跟着下一句话一起发</div>}
+      {dragging && <div className="drop-hint">松开放进输入框：图片先裁剪，跟着你写的话一起发</div>}
       <header className="chat-head">
         {mobile && <button className="icon-btn" onClick={onBack} aria-label="返回"><IconBack /></button>}
         <span onClick={onProfile} className="click"><Avatar id={emp.id} size={mobile ? 36 : 44} dot={session.working ? 'ok' : undefined} /></span>
@@ -418,12 +424,19 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
             {getState().employees.filter((x) => x.id !== emp.id).map((x) => (
               <Row key={x.id} icon={<Avatar id={x.id} size={36} />} title={x.name} sub={x.title} onClick={async () => {
                 if (LIVE) {
-                  // 真的一套：发到那个员工的会话里，它会接着处理（在干活就插话 / 排队）
-                  //   图片 / 文件把文件本身转过去（后台复制一份给它），不是只转个名字
+                  // 真的一套：不直接发——转到那个员工的会话，放进输入框（文字接在原来写了一半的后面，图片 / 文件放在输入框上面），
+                  //   主人补完说明自己点发送。图片 / 文件后台先复制一份给它（不是只转个名字）
                   const to = await call<{ id: string }>('POST', `/api/sessions/for/${x.id}`)
                   if (!to) return
-                  if (await call('POST', `/api/sessions/${to.id}/forward`, { msg: forward.id })) toast(`已转给「${x.name}」`)
+                  const r = await call<{ sid: string; text: string; files: QAtt[] }>('POST', `/api/sessions/${to.id}/forward`, { msg: forward.id, draft: true })
+                  if (!r) return
+                  const old = loadDrafts()[to.id] ?? ''
+                  saveDraft(to.id, old.trim() ? `${old.trimEnd()}\n\n${r.text}` : r.text)
+                  if (r.files.length) pendDrafts.set(to.id, [...(pendDrafts.get(to.id) ?? []), ...r.files.map((f) => ({ key: Math.random().toString(36).slice(2), name: f.name, image: f.image, preview: f.image ? f.url : undefined, busy: false, att: f }))])
                   setForward(null)
+                  if (to.id === session.id) { setText(loadDrafts()[to.id] ?? ''); setPendState(pendDrafts.get(to.id) ?? []) }
+                  else onOpenSession?.(to.id)
+                  toast(`已放进「${x.name}」的输入框：补一句再发`)
                   return
                 }
                 const sid = sessionFor(x.id)
@@ -489,21 +502,30 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
         {LIVE && pend.length > 0 && (
           <div className="pend-row">
             {pend.map((p) => (
-              <div key={p.key} className={'pend' + (p.err ? ' err' : '') + (p.busy ? ' busy' : '')} title={p.name}>
-                {p.image && p.preview ? <img src={p.preview} alt={p.name} /> : <span className="pend-icon">📎</span>}
-                <span className="pend-name" data-no-i18n="">{p.busy ? '…' : p.err ? p.err : p.name}</span>
-                <button aria-label="撤回" onClick={() => dropPending(p.key)}>×</button>
-              </div>
+              p.image && p.preview
+                // 图片：只放缩略图（截图的文件名没意义），传的时候转圈，传失败标红
+                ? <div key={p.key} className={'pend pend-img' + (p.err ? ' err' : '') + (p.busy ? ' busy' : '')} title={p.err ?? (p.busy ? '在传…' : '')}>
+                  <img src={p.preview} alt="" />
+                  {p.busy && <i className="spinner" />}
+                  {p.err && <span className="pend-err">{p.err}</span>}
+                  <button aria-label="去掉" onClick={() => dropPending(p.key)}>×</button>
+                </div>
+                : <div key={p.key} className={'pend' + (p.err ? ' err' : '') + (p.busy ? ' busy' : '')} title={p.name}>
+                  <span className="pend-icon">📎</span>
+                  <span className="pend-name" data-no-i18n="">{p.busy ? '…' : p.err ? p.err : p.name}</span>
+                  <button aria-label="去掉" onClick={() => dropPending(p.key)}>×</button>
+                </div>
             ))}
           </div>
         )}
         {mobile ? (
           <>
             {/* 手机：底部菜单（项目名等）+ 常用语合成输入框上面一排小标签，能左右滑；不再单独占一行菜单条 */}
-            {(emp.menus.length > 0 || (LIVE && phrases.length > 0)) && (
+            {(emp.menus.length > 0 || (LIVE && (phrases.length > 0 || ws))) && (
               <div className="m-quick">
                 {emp.menus.map((m) => <button key={m} type="button" className="m-menu-chip" onClick={() => onMenu(m)}>{menuLabel(m)}</button>)}
-                {emp.menus.length > 0 && LIVE && phrases.length > 0 && <i className="m-quick-sep" />}
+                {LIVE && ws && <TodoButton ws={ws.id} chip onOpen={() => onMenu('待处理')} />}
+                {(emp.menus.length > 0 || (LIVE && ws)) && LIVE && phrases.length > 0 && <i className="m-quick-sep" />}
                 {LIVE && phrases.length > 0 && <PhraseChips phrases={phrases} editing={editPh} setEditing={setEditPh} text={text} onPick={sendPhrase} />}
               </div>
             )}
@@ -526,10 +548,10 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
                 </button>
               ) : (
                 // 手机：多行输入框，回车就是换行（发送只认右边的按钮）；跟着内容长高，最多 6 行
-                <textarea ref={mInput} rows={1} value={text} onChange={(e) => setText(e.target.value)} onCompositionEnd={onComposeEnd} enterKeyHint="enter"
+                <textarea ref={mInput} rows={1} value={text} onChange={(e) => setText(e.target.value)} onPaste={onPaste} onCompositionEnd={onComposeEnd} enterKeyHint="enter"
                   placeholder={session.working ? (codex ? '在干活，这时发 = 排队' : '在干活，这时发 = 插话') : `跟「${emp.name}」说点什么`} />
               )}
-              {!voice && (text.trim() || (LIVE && readyAtts.length > 0))
+              {!voice && (text.trim() || (LIVE && canSend))
                 ? (
                   <>
                     {LIVE && session.working && !codex && <button className="btn ghost sm queue-btn" disabled={sending} onClick={() => send('queue')}>排队</button>}
@@ -550,12 +572,14 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
           <>
             <div className="composer-ctl">
               {LIVE && <PhraseChips phrases={phrases} editing={editPh} setEditing={setEditPh} text={text} onPick={sendPhrase} />}
-              {emp.menus.length > 0 && (
+              {(emp.menus.length > 0 || (LIVE && ws)) && (
                 <>
                   <span className="grow" />
                   <nav className="menu-chips" aria-label="底部菜单">
                     <span className="menu-chips-icon"><IconMenu /></span>
                     {emp.menus.map((m) => <button key={m} onClick={() => onMenu(m)} title={m === '改动记录' && ws ? `${ws.name}：提交、分支、编译和发布` : m}>{menuLabel(m)}</button>)}
+                    {/* 项目旁边：员工记下来、等你处理的事 */}
+                    {LIVE && ws && <TodoButton ws={ws.id} onOpen={() => onMenu('待处理')} />}
                   </nav>
                 </>
               )}
@@ -563,7 +587,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
             <div className="composer-send">
               <button className="icon-btn boxed" onClick={() => setSheet('attachD')} aria-label="发图片 / 文件" title="发图片 / 文件 / 截图"><IconPlus /></button>
               {LIVE && canDictate() && <button className={'icon-btn boxed' + (listening ? ' on' : '')} onClick={talk} aria-label="说话" title={listening ? '在听…' : '说话转文字'}><IconMic /></button>}
-              <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2}
+              <textarea ref={dInput} value={text} onChange={(e) => setText(e.target.value)} rows={2}
                 onPaste={onPaste} onCompositionEnd={onComposeEnd}
                 // 手机 / 触屏键盘：回车就是换行（发送只认按钮），免得想换行时把半句话发出去；电脑上 Enter 发送、Shift + Enter 换行
                 enterKeyHint={touchKb ? 'enter' : 'send'}
@@ -572,7 +596,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
               {LIVE && session.working && !codex && <button className="btn default" disabled={sending || !canSend} onClick={() => send('queue')} title="等这一轮做完再发（图片、文件一起）">排队</button>}
               <button className="btn primary" onClick={() => send()} disabled={sending || !(LIVE ? canSend : text.trim())}><IconSend />{LIVE && session.working ? (codex ? '排队' : '插话') : '发送'}</button>
             </div>
-            <span className="composer-hint">{touchKb ? '回车换行，点「发送」才发' : 'Enter 发送 · Shift + Enter 换行'}{' · '}截图粘贴 / 图片拖进来都会先裁剪再发{session.working ? (LIVE ? (codex ? ' · 在干活时发的话会排队，做完按顺序发' : ' · 回车 = 插话；点「排队」= 这一轮做完再发（附件一起）') : ' · 在干活时发的话会插进去') : ''}</span>
+            <span className="composer-hint">{touchKb ? '回车换行，点「发送」才发' : 'Enter 发送 · Shift + Enter 换行'}{' · '}截图粘贴、图片拖进来：裁剪后放进输入框，跟说明一起发{session.working ? (LIVE ? (codex ? ' · 在干活时发的话会排队，做完按顺序发' : ' · 回车 = 插话；点「排队」= 这一轮做完再发（附件一起）') : ' · 在干活时发的话会插进去') : ''}</span>
           </>
         )}
       </footer>

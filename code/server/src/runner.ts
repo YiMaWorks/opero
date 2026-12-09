@@ -14,7 +14,7 @@ import { emit } from './bus.ts'
 import { notifySafe } from './notifyhub.ts'
 import { addMsg, delMsg, empSays, getMsg, monthCost, monthCostOf, patchMsg, patchSession, recordRun, sessionFor, system } from './chat.ts'
 import { getSecret, scrub, setSecret } from './vault.ts'
-import type { Card, CardAction, Credential, Employee, Server, Session, Workspace } from './types.ts'
+import type { Card, CardAction, Credential, Employee, Issue, Server, Session, Workspace } from './types.ts'
 import * as hosts from './hosts.ts'
 import * as agents from './agents.ts'
 import * as tunnel from './tunnel.ts'
@@ -69,6 +69,8 @@ interface Live {
   cred?: string
   /** 开工时项目的提交（干完的小结和它比） */
   before: string
+  /** 这一轮什么时候开始的（小结里数这一轮新记了几条待处理） */
+  t0?: number
 }
 
 const live = new Map<string, Live>()
@@ -181,22 +183,39 @@ export function qwenModel(emp?: Employee, cred?: string): string {
   if (emp?.model && emp.model !== '执行器默认') return emp.model
   return String(get<Credential>('credentials', cred ?? '')?.meta?.model ?? '') || QWEN_MODEL
 }
-/** 用量到上限的账号：到这个时间之前先换别的用 */
+/** 用量到上限的账号：到这个时间之前先换别的用（标的时候也记下什么时候标的：之后读到的用量说它恢复了就不算） */
 const limitedUntil = () => kvGet<Record<string, number>>('claudeLimited', {})
-export function markLimited(id: string, ms = 60 * 60_000) { kvSet('claudeLimited', { ...limitedUntil(), [id]: Date.now() + ms }) }
-/** 这一轮用哪个账号：员工指定的 → 默认的 → 其它的；到上限的往后排（都到上限就还按原顺序）。Claude、Codex 都这样 */
-export function pickAccount(kind: 'claude' | 'codex', emp?: Employee): string | undefined {
+const limitedAt = () => kvGet<Record<string, number>>('claudeLimitedAt', {})
+export function markLimited(id: string, ms = 60 * 60_000) {
+  kvSet('claudeLimited', { ...limitedUntil(), [id]: Date.now() + ms })
+  kvSet('claudeLimitedAt', { ...limitedAt(), [id]: Date.now() })
+}
+/** 这个账号现在算不算到上限：标过、还没到时间，而且标了以后没读到「还有剩」 */
+export function isLimited(id: string): boolean {
+  if ((limitedUntil()[id] ?? 0) <= Date.now()) return false
+  const q = quota.view(id)
+  if (q?.at && q.at > (limitedAt()[id] ?? 0) && (quota.remaining(id) ?? 0) > 0) return false
+  return true
+}
+/** 想用哪个：员工选了就是它，不然默认账号 */
+export function wantedAccount(kind: 'claude' | 'codex', emp?: Employee): string | undefined {
   const all = accountsOf(kind)
-  if (!all.length) return undefined
   const mine = kind === 'claude' ? emp?.claudeAccount : emp?.codexAccount
-  const lim = limitedUntil()
-  const left = (id: string) => (lim[id] > Date.now() ? 0 : quota.remaining(id))
-  // 员工指定的账号：还剩 5% 以上就用它；快用完了先用别的
-  if (mine && all.includes(mine) && (left(mine) ?? 100) >= 5) return mine
-  // 其它：剩得多的优先（没数据的当 50%），一样多按默认 → 原来的顺序；到上限的排最后
-  const order = [...new Set([defaultOf(kind), ...all].filter((x): x is string => !!x && all.includes(x)))]
-  const ranked = order.map((id, i) => ({ id, i, r: left(id) ?? 50 })).sort((a, b) => (b.r > 0 ? 1 : 0) - (a.r > 0 ? 1 : 0) || b.r - a.r || a.i - b.i)
-  return ranked.find((x) => !(lim[x.id] > Date.now()))?.id ?? (mine && all.includes(mine) ? mine : ranked[0]?.id)
+  return mine && all.includes(mine) ? mine : defaultOf(kind)
+}
+/** 这一轮用哪个账号：就用选的（员工选的 → 默认的），不自动换——不同账号对应不同的项目，必须明确。
+ *  到上限了由主人自己在员工的账号设置里换（limitHit 会在聊天里说清楚几点恢复、去哪换） */
+export function pickAccount(kind: 'claude' | 'codex', emp?: Employee): string | undefined {
+  if (!accountsOf(kind).length) return undefined
+  return wantedAccount(kind, emp)
+}
+/** 这个账号为什么用不了（聊天里说）：到上限到几点 / 用量用完了 */
+export function whyNot(id: string): string {
+  const until = limitedUntil()[id] ?? 0
+  if (isLimited(id)) return `到上限了，${new Date(until).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 恢复`
+  const q = quota.view(id)
+  const w = [q?.five, q?.week].filter(Boolean).find((x) => x!.used >= 100)
+  return w?.resetsAt ? `用量用完了，${new Date(w.resetsAt).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 恢复` : '用量用完了'
 }
 
 /** 问一个 Codex 订阅账号还剩多少（本机的 codex app-server）；API Key 账号没有窗口，不问 */
@@ -564,7 +583,7 @@ function rules(emp: Employee, cwd: string, ws: Workspace | undefined, host: stri
 - 编译的细节：build_info 看现在怎么编；顺序是写好 deploy/build.sh（把要发的东西放进 out/）和包里的 deploy.sh → 提交推送 → build_set → build_generate（云效、GitHub Actions、GitLab CI、Jenkins）→ build_try → build_status 看日志改到编通。建流水线、试编译、建发布目标都不用问主人；发生产要主人确认。在哪编默认「自动」：编译那台资源够就本地编，不够走流水线；不要自己在服务器上硬跑大编译（Android、Docker 这类）。
 - App 的安装包（apk / aab / ipa / dmg / msix / exe / AppImage…）放进项目的「安装包」：每个项目按端（android / ios / mac / windows / linux）× 渠道（test 测试 / prod 正式）一格，每格只留最新一个。发布目标用 release_target_set 的 package（比如 android:test）就会编完签好自动放进去；自己打的用 package_upload；package_list 看现在各格是什么，package_get 拿到自己目录，要给测试同事装就 package_share 出下载链接（扫码能装安卓包）。安卓包要先签名（发布目标选签名证书，或者 sign_package）。打出新包就放进去，不用问主人。
 - Opero 给自己发版（发布目标就是 Opero 跑的那台、部署脚本会重启 Opero）：发布中途 Opero 会跟着重启，健康检查和回滚走不完——这种先告诉主人，用别的发布渠道或者在部署脚本里把重启放到最后、用 systemd-run 之类脱离出去。
-- 线上问题记进问题清单：issue_report（同一个问题用同一个 key），修好了 issue_update 标 fixed；issue_list 看现在有哪些。
+- 项目的「待处理」：发现了但这一轮不做的事（代码里的问题、优化建议、要主人定的、没做完的部分、线上问题）都用 issue_report 记进去（kind 选对，detail 写清楚在哪、怎么改；好几条用 items 一次记），不要只在聊天里提一句——聊天会被错过。主人在会话右下角「待处理」里处理；交给你的做完用 issue_update 标 fixed、note 写一句做了什么；issue_list 看现在有哪些。
 - 要主人在几个方案里选，用 ask_owner；做不可撤销或影响生产的事之前用 confirm；要给主人看结构化的结果用 send_card；要把文件或图片发给主人用 send_file。
 - 权限：my_permissions 看 Opero 里有哪些凭证 / 域名、哪些给了你；要用没给你的就 request_permission（写清楚为什么），别让主人自己去员工资料里勾。申请、确认这类卡片不过期：主人没回就先做别的，主人点了 Opero 会告诉你。
 - Opero 这边连不上外面的地址（邮箱、提醒渠道、AI Key、DNS、流水线、代码平台的接口报「连不上 / 超时」）：用 egress_manage 先 list 看最近连不上的，test 找一台能连上的服务器，再 set 让那个域名经它出去；别让主人自己去找设置。
@@ -874,7 +893,7 @@ function start(emp: Employee, text: string, files: Attachment[]) {
     bootAbort.delete(emp.id)
     step('在想…')
     const l: Live = { emp: emp.id, sid: s.id, runId, token, kind, exec, host, proc, stdinOpen: kind === 'claude', pending: 0, replay, activity: 0, statusId: status.id,
-      said: 0, lastResult: '', stopped: false, cost: 0, resumedFrom: emp.resumeId, tokens: 0, ok: false, stderr: '', secrets, ask, ws, unwatch: () => {}, warned: 0, before, cred }
+      said: 0, t0: Date.now(), lastResult: '', stopped: false, cost: 0, resumedFrom: emp.resumeId, tokens: 0, ok: false, stderr: '', secrets, ask, ws, unwatch: () => {}, warned: 0, before, cred }
     // 内存上限（这台的规矩）：本机在这里看着，远程由 Agent 看着、超了在 stderr 里说一句
     const { memPct, cpuPct } = policyOf(get<Server>('servers', host))
     if (hosts.isLocal(host)) l.unwatch = watchResources(proc.pid, { memPct, cpuPct }, {
@@ -1161,26 +1180,48 @@ function runSummary(l: Live, ok: boolean, git: string, sessCost: number, d: auto
   if (w && changed && d!.pushed) for (const t of (w.deploys ?? []).filter((x) => x.servers?.length).slice(0, 2)) actions.push({ id: `release:${t.id}`, label: (w.deploys!.length > 1 ? `发布到${t.name}` : '发布这次改动'), style: 'primary' })
   const card: Card = { id: uid('c'), type: 'run', v: 1, state: actions.length ? 'open' : 'done', level: 'info', actions,
     data: { ok, stopped: l.stopped, git, ws: w?.id ?? '', before: l.before, after: d?.after ?? '', files: d?.files ?? 0, ins: d?.ins ?? 0, del: d?.del ?? 0, list: d?.list ?? [],
-      cost: l.cost, sessionCost: sessCost, tokens: l.tokens, billing: billing(l.exec, l.cred), title: l.ask.replace(/\s+/g, ' ').trim().slice(0, 60) } }
+      cost: l.cost, sessionCost: sessCost, tokens: l.tokens, billing: billing(l.exec, l.cred), title: l.ask.replace(/\s+/g, ' ').trim().slice(0, 60),
+      // 这一轮新记进「待处理」的条数（会话右下角能看）
+      todos: all<Issue>('issues').filter((i) => i.reporter === l.emp && i.first >= (l.t0 ?? Date.now())).length } }
   addMsg(l.sid, { from: l.emp, kind: 'card', card })
 }
 
 /** 账号用量到上限（订阅的 5 小时 / 每周额度、429）：记下来，后面的活先换别的账号，并告诉主人 */
+/** 到上限的提示里说的恢复时间 → 还要多久（毫秒）。先看读到的用量（满了的那个窗口的恢复时间），再看提示：
+ *  「…|1733500000」（秒）、「resets 5pm (Asia/Shanghai)」（按括号里的时区算，没写按这台的时区），都没有就 1 小时 */
+export function resetIn(text: string, cred?: string, now = Date.now()): number {
+  const cap = (ms: number) => Math.max(60_000, Math.min(7 * 86400_000, ms))
+  const q = cred ? quota.view(cred) : undefined
+  const full = [q?.five, q?.week].filter((w) => w && w.used >= 100 && w.resetsAt && w.resetsAt > now).map((w) => w!.resetsAt!)
+  if (full.length) return cap(Math.max(...full) - now)
+  const ep = text.match(/limit reached\|(\d{10})\b/i)
+  if (ep) return cap(Number(ep[1]) * 1000 - now)
+  const m = text.match(/resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+(?:\/[A-Za-z_+-]+)+|UTC)\))?/i)
+  if (!m) return 60 * 60_000
+  let h = Number(m[1])
+  if (m[3]) h = (h % 12) + (/pm/i.test(m[3]) ? 12 : 0)
+  const min = Number(m[2] ?? 0)
+  // 那个时区现在几点：算出「那边的钟」和 UTC 差多少，再在那边的今天 h:min 上换回时间戳
+  let off = -new Date(now).getTimezoneOffset() * 60_000
+  if (m[4]) {
+    try {
+      const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: m[4], hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(now)).map((x) => [x.type, x.value]))
+      off = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(now / 1000) * 1000
+    } catch { /* 不认识的时区：按这台的 */ }
+  }
+  const there = new Date(now + off)
+  let t = Date.UTC(there.getUTCFullYear(), there.getUTCMonth(), there.getUTCDate(), h, min) - off
+  if (t <= now) t += 86400_000
+  return cap(t - now)
+}
+
 function limitHit(l: Live, text: string) {
   if ((l.exec !== 'claude' && l.exec !== 'codex') || !l.cred || !/usage limit|rate.?limit|limit reached|429|quota|too many requests|5-hour limit|weekly limit|try again in/i.test(text)) return
-  const m = text.match(/resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i)
-  let ms = 60 * 60_000
-  if (m) {
-    let h = Number(m[1]) % 12 + (/pm/i.test(m[3] ?? '') ? 12 : 0)
-    if (!m[3]) h = Number(m[1])
-    const t = new Date(); t.setHours(h, Number(m[2] ?? 0), 0, 0)
-    if (t.getTime() <= Date.now()) t.setDate(t.getDate() + 1)
-    ms = Math.min(7 * 86400_000, t.getTime() - Date.now())
-  }
-  markLimited(l.cred, ms)
+  markLimited(l.cred, resetIn(text, l.cred))
   const name = get<Credential>('credentials', l.cred)?.name ?? '这个账号'
-  const next = accountsOf(l.exec).filter((id) => id !== l.cred && !(limitedUntil()[id] > Date.now()))
-  system(l.sid, next.length ? `「${name}」用量到上限了，后面的活先换「${get<Credential>('credentials', next[0])?.name ?? '另一个账号'}」；说「继续」就用新账号接着做` : `「${name}」用量到上限了，也没有别的可用账号：等额度恢复，或者在「应用 → AI 执行器」再加一个账号`)
+  // 不自动换账号（账号和项目是对应好的）：说清楚几点恢复、要换去哪换
+  const others = accountsOf(l.exec).filter((id) => id !== l.cred && !isLimited(id) && quota.remaining(id) !== 0).map((id) => `「${get<Credential>('credentials', id)?.name ?? id}」`)
+  system(l.sid, `「${name}」${whyNot(l.cred)}。这个员工固定用这个账号，不会自动换：等恢复后说「继续」；要现在接着做，点上面员工那一栏（模型 · 账号）换一个账号${others.length ? `（现在能用的：${others.join('、')}）` : ''}，换好说「继续」`)
 }
 
 function after(l: Live, code: number | null, emp: Employee | undefined) {

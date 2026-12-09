@@ -35,15 +35,30 @@ test('过了重置时间的窗口当满的；到上限是 0', () => {
   assert.equal(quota.remaining('nope'), undefined)
 })
 
-test('挑账号：员工指定的快用完了先用别的；其它剩得多的优先', () => {
+test('挑账号：选了哪个就用哪个，没选用默认；到上限了也不自动换（主人自己换）', () => {
   for (const id of ['a1', 'a2', 'a3']) { db.put('credentials', { id, name: id, group: 'AI', kind: 'Token' } as any); setSecret(id, 'sk-ant-oat01-' + 'x'.repeat(60)) }
   db.kvSet('ai', { claudeAccounts: ['a1', 'a2', 'a3'], claudeCred: 'a1' })
-  quota.noteClaude('a1', { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.9, resetsAt: inH(2) } } })
-  quota.noteClaude('a2', { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.2, resetsAt: inH(2) } } })
-  quota.noteClaude('a3', { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.97, resetsAt: inH(2) } } })
-  assert.equal(runner.pickAccount('claude'), 'a2', '默认的 a1 只剩 10%，a2 剩 80%')
-  assert.equal(runner.pickAccount('claude', { claudeAccount: 'a1' } as any), 'a1', '员工指定的还剩 10%，照用')
-  assert.equal(runner.pickAccount('claude', { claudeAccount: 'a3' } as any), 'a2', '员工指定的只剩 3%，先用别的')
+  quota.noteClaude('a1', { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.78, resetsAt: inH(2) } } })
+  quota.noteClaude('a2', { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0, resetsAt: inH(5) }, seven_day: { utilization: 1, resetsAt: inH(40) } } })
+  quota.noteClaude('a3', { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: inH(2) } } })
+  assert.equal(runner.pickAccount('claude'), 'a1', '没选：用默认的 a1，不挑剩得多的')
+  assert.equal(runner.pickAccount('claude', { claudeAccount: 'a3' } as any), 'a3', '选了 a3 就用 a3')
+  assert.equal(runner.pickAccount('claude', { claudeAccount: 'a2' } as any), 'a2', '选的 a2 一周的用完了：也不换')
+  assert.match(runner.whyNot('a2'), /用量用完了/)
+  runner.markLimited('a1', 3600_000)
+  assert.equal(runner.pickAccount('claude'), 'a1', '默认的标了到上限：也不换')
+  assert.match(runner.whyNot('a1'), /到上限了/)
+  // 标了以后又读到 a1 还有剩：不算到上限了
+  quota.noteClaude('a1', { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.5, resetsAt: inH(2) } } })
+  assert.equal(runner.isLimited('a1'), false)
+})
+
+test('到上限的恢复时间：按提示里的时区算，有秒数用秒数', () => {
+  const now = Date.UTC(2026, 11, 9, 9, 0) // 北京 17:00
+  assert.equal(runner.resetIn('5-hour limit reached ∙ resets 7pm (Asia/Shanghai)', undefined, now), 2 * 3600_000)
+  assert.equal(runner.resetIn('limit reached ∙ resets 3pm (Asia/Shanghai)', undefined, now), 22 * 3600_000, '已经过了就是明天')
+  assert.equal(runner.resetIn('Claude AI usage limit reached|' + Math.floor((now + 5400_000) / 1000), undefined, now), 5400_000)
+  assert.equal(runner.resetIn('rate limit', undefined, now), 3600_000)
 })
 
 test('Codex：一行一个 JSON 问 app-server，primary / secondary 按窗口长度认', async () => {

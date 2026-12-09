@@ -12,7 +12,7 @@ import { Markdown } from '../components/Markdown'
 import { WorkSheet } from '../components/WorkSheet'
 import { EditableAvatar } from '../components/AvatarPicker'
 import { EgressSection } from '../components/Egress'
-import { FolderGit2, HardDrive, KeyRound, MessageCircle, Trash2 } from 'lucide-react'
+import { FolderGit2, GitCommitHorizontal, HardDrive, KeyRound, MessageCircle, Trash2 } from 'lucide-react'
 import { ReleaseSection } from './release'
 import { AskBar, Manual } from '../components/AskBar'
 import { approvalLabel, effortLabel, EXECUTORS, execKind, modelsFor } from '../work'
@@ -26,6 +26,7 @@ import { DirsSection, EmployeeWorkSections, PolicySection } from './live2'
 import { LogViewer } from './live3'
 import { ProjectLogsSection } from './projlogs'
 import { ProjectConfigSection } from './projconfig'
+import { GroupChip } from '../components/GroupPicker'
 import { EmployeeCredsSection } from './creds'
 import { getPasskey, passkeySupported, createPasskey, passkeyError, markPkHere } from '../webauthn'
 import { EmpName } from '../components/EmpName'
@@ -1296,7 +1297,7 @@ export function LiveWorkspacePage({ params, nav }: PageProps) {
   const hostName = !srv || srv.id === 'local' ? 'Opero 这台' : srv.name
   return (
     <div className="page">
-      <PageHeader title={<InlineText value={w.name} onSave={(v) => call('PUT', `/api/workspaces/${w.id}`, { name: v }, '已改名')} />} sub={`${w.provider} · ${short}`} {...headNav(nav)} right={<span className="row-actions"><button className="btn ghost sm" onClick={() => copy(w.repo)}>复制地址</button><button className="btn default sm" disabled={busy} onClick={refresh}>{busy ? '刷新中…' : '刷新'}</button></span>} />
+      <PageHeader title={<InlineText value={w.name} onSave={(v) => call('PUT', `/api/workspaces/${w.id}`, { name: v }, '已改名')} />} sub={<><GroupChip w={w} />{`${w.provider} · ${short}`}</>} {...headNav(nav)} right={<span className="row-actions"><button className="btn ghost sm" onClick={() => copy(w.repo)}>复制地址</button><button className="btn default sm" disabled={busy} onClick={refresh}>{busy ? '刷新中…' : '刷新'}</button></span>} />
       <div className="page-body">
         {w.error && <div className="pad"><div className="banner b-warn">{w.error}</div></div>}
         {/* 发布放最上面（项目和发布合在一起）：各环境线上版本、发布 / 回滚、发布记录 */}
@@ -1338,6 +1339,11 @@ export function LiveWorkspacePage({ params, nav }: PageProps) {
           <div className="ws-where">
             <div><span className="ws-where-k"><FolderGit2 size={15} />仓库</span><span className="ws-where-v"><b data-no-i18n="">{short}</b><small>{w.provider}</small></span><button className="btn ghost sm" onClick={() => copy(w.repo)}>复制地址</button></div>
             <div><span className="ws-where-k"><KeyRound size={15} />拉代码用</span><span className="ws-where-v"><b>{creds.find((c) => c.id === w.credential)?.name ?? (w.credential ? '（这个凭证不在了）' : '不用账号（公开仓库）')}</b></span></div>
+            {/* 提交人：自动提交、员工自己提交都用它（写进仓库的本地 git 配置）；没设 = 用员工的名字 */}
+            <div><span className="ws-where-k"><GitCommitHorizontal size={15} />提交人</span><span className="ws-where-v">
+              <InlineText value={w.author ? `${w.author.name} <${w.author.email}>` : ''} placeholder="用员工的名字（点一下改成固定的人）" max={180}
+                onSave={(v) => call('PUT', `/api/workspaces/${w.id}`, { author: v }, '已改：以后的提交都用它')} />
+              </span>{w.author && <button className="btn ghost sm" onClick={() => call('PUT', `/api/workspaces/${w.id}`, { author: null }, '已改回用员工的名字')}>改回员工名字</button>}</div>
             <div><span className="ws-where-k"><HardDrive size={15} />放在</span><span className="ws-where-v"><b>{hostName}</b><small className="mono" data-no-i18n="">{w.dir}</small></span><button className="btn ghost sm" onClick={() => copy(w.dir)}>复制目录</button></div>
           </div>
         </Section>

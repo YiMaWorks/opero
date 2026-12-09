@@ -28,6 +28,7 @@ import * as tunnel from './tunnel.ts'
 import * as autogit from './autogit.ts'
 import { cloneFailed } from './cloneNotice.ts'
 import * as build from './build.ts'
+import * as wsgroups from './wsgroups.ts'
 import { checkServer, execOn, isReadOnly, LOCAL_ID } from './ssh.ts'
 import { applyDirs, cleanDirs, cleanLogs, shq } from './serverdirs.ts'
 import { isReadSql, runQuery, schemaOf } from './dbconn.ts'
@@ -118,7 +119,8 @@ function bootstrap(c: Ctx) {
     kb: all<KbDoc>('kb'),
     workspaces: all<Workspace>('workspaces'),
     queue: all<queue.QItem>('queue'),
-    issues: issues.list().slice(0, 300),
+    // 还开着的（待处理、在修、以后再说）全给，处理过的给最近的
+    issues: (() => { const l = issues.list(); const open = l.filter((i) => ['new', 'fixing', 'later'].includes(i.status)); return [...open, ...l.filter((i) => !open.includes(i)).slice(0, 300)] })(),
     releases: releases.list({ limit: 100 }),
     packages: packages.list().map(packages.pub),
     domains: all<dns.Domain>('domains'),
@@ -839,6 +841,8 @@ route('POST', '/api/sessions/:id/forward', (c) => {
   }
   const body = m.kind === 'file' ? '' : (m.text ?? (m.card ? String(m.card.data.title ?? '') : ''))
   const text = m.kind === 'file' ? `${head}的${m.file?.image ? '图片' : `文件「${m.file?.name}」`}` : `${head}：\n${body}`
+  // draft：不直接发，文字和（复制好的）文件交回网页，放进那个会话的输入框，主人补完说明自己发
+  if (c.body?.draft) return { sid: s.id, text, files }
   return deliver(s, emp, text, files, 'auto')
 })
 
@@ -1005,7 +1009,7 @@ route('POST', '/api/messages/:id/action', async (c) => {
       const d = (w.deploys ?? []).find((x) => `release:${x.id}` === act.id)
       if (!d) throw bad('这个发布环境已经没了')
       if (deployProtected(d, (id) => get<Server>('servers', id))) needVerify(c) // 发到生产：验证本人
-      try { releases.start(w, d.id, { by: '主人', note: String(card.data.title ?? '') || undefined }) } catch (e) { throw bad((e as Error).message) }
+      try { releases.start(w, d.id, { by: '主人', note: String(card.data.title ?? '') || undefined, branch: w.branch }) } catch (e) { throw bad((e as Error).message) } // 员工这一轮在项目分支上干的活：发项目分支（冻结窗口里不让从卡片一点就发）
       result = `已开始发布到${d.name}，进度在「发布」里看`
     }
   } else if (card.data.perm) {
@@ -1299,6 +1303,15 @@ route('GET', '/api/repo-branches', async (c) => {
   const url = String(c.url.searchParams.get('url') ?? '').trim()
   const cred = c.url.searchParams.get('cred') || undefined
   try { return await remoteBranches(url, cred) } catch (e) { throw bad((e as Error).message) }
+})
+/** 项目仓库远端有哪些分支（发布弹窗选分支用；用项目自己的地址和凭证，ssh / https 都行） */
+route('GET', '/api/workspaces/:id/branches', async (c) => {
+  const w = get<Workspace>('workspaces', c.params.id)
+  if (!w) throw new HttpError(404, '没有这个项目')
+  const r = await git(['ls-remote', '--heads', w.repo], { cred: w.credential, timeoutMs: 30_000 })
+  if (r.code !== 0) throw bad(`读不到分支：${r.out.split('\n').pop() ?? ''}`)
+  const list = [...r.out.matchAll(/^[0-9a-f]{40}\s+refs\/heads\/(\S+)$/gm)].map((m) => m[1])
+  return { def: w.branch, branches: [w.branch, ...list.filter((b) => b !== w.branch)].filter((b) => list.includes(b)) }
 })
 // 代码仓库凭证能访问的仓库（新建项目时点一个就行）
 route('GET', '/api/credentials/:id/repos', async (c) => {
@@ -1707,7 +1720,7 @@ route('PUT', '/api/workspaces/:id', (c) => {
   if (!w) throw new HttpError(404, '没有')
   const b = c.body ?? {}
   const builds = Array.isArray(b.builds) ? cleanBuilds(w, b.builds) : build.buildsOf(w)
-  const deploys = Array.isArray(b.deploys) ? cleanDeploys(b.deploys, w.deploys, builds) : w.deploys
+  const deploys = Array.isArray(b.deploys) ? linkPromote(cleanDeploys(b.deploys, w.deploys, builds)) : w.deploys
   // 删了某个编译组件：还在用它的发布目标要先改
   const orphan = (deploys ?? []).find((d) => d.build && d.build !== 'none' && !builds.some((x) => x.id === d.build))
   if (orphan) throw bad(`发布目标「${orphan.name}」发的是被删掉的编译组件：先给它换一个组件（或改成不编译）`)
@@ -1715,9 +1728,59 @@ route('PUT', '/api/workspaces/:id', (c) => {
   const name = b.name !== undefined ? String(b.name).trim().slice(0, 40) : w.name
   if (!name) throw bad('项目要有名字')
   if (name !== w.name && all<Workspace>('workspaces').some((x) => x.id !== w.id && x.name === name)) throw bad('已经有同名的项目')
+  // 提交人：{ name, email } 或「名字 <邮箱>」；空 = 改回用员工的名字。存好写进仓库的本地 git 配置
+  const author = b.author === undefined ? w.author : parseAuthor(b.author)
+  if (b.author !== undefined && JSON.stringify(author) !== JSON.stringify(w.author)) {
+    const next = { ...w, author }
+    void autogit.applyAuthor(next).catch(() => {})
+    audit({ via: '—', action: 'workspace.author', target: w.name, level: '写', result: '成功', how: author ? `${author.name} <${author.email}>` : '改回用员工的名字' })
+  }
   return put1('workspaces', { ...w, name, ...(b.credential !== undefined ? { credential: b.credential || undefined } : {}), ...(b.preview !== undefined ? { preview: String(b.preview) } : {}),
+    ...(b.group !== undefined ? { group: wsgroups.cleanGroup(b.group) || undefined } : {}), author,
 
     builds: builds.length ? builds : undefined, deploys })
+})
+/** 提交人：{ name, email } 或者「名字 <邮箱>」；空 = 不设 */
+function parseAuthor(v: unknown): { name: string; email: string } | undefined {
+  if (v === null || v === '' || v === undefined) return undefined
+  let name = '', email = ''
+  if (typeof v === 'string') { const m = /^\s*(.+?)\s*<\s*([^<>\s]+)\s*>\s*$/.exec(v); if (!m) throw bad('提交人写成「名字 <邮箱>」，比如 Kevin <kevin@example.com>'); [, name, email] = m }
+  else { name = String((v as any).name ?? '').trim(); email = String((v as any).email ?? '').trim() }
+  if (!name || name.length > 60 || /[<>\n\r]/.test(name)) throw bad('提交人的名字不对（不能空、不超过 60 个字、不能有 < >）')
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(email) || email.length > 120) throw bad('提交人的邮箱不对')
+  return { name, email }
+}
+// ---- 项目分组（wsgroups.ts）：分组只是项目上的名字；这里是一次改好几个、改名、按仓库所属自动分 ----
+route('GET', '/api/workspace-groups', () => ({ ...wsgroups.list(all<Workspace>('workspaces')), suggest: wsgroups.suggest(all<Workspace>('workspaces')) }))
+/** 把这些项目放进一个分组（group 空 = 移出分组） */
+route('POST', '/api/workspace-groups/set', (c) => {
+  const b = c.body ?? {}
+  const group = wsgroups.cleanGroup(b.group)
+  const ids: string[] = Array.isArray(b.projects) ? b.projects.map(String) : []
+  const ws = ids.map((id) => get<Workspace>('workspaces', id) ?? all<Workspace>('workspaces').find((w) => w.name === id))
+  const miss = ids.filter((_, i) => !ws[i])
+  if (miss.length) throw bad(`没有这些项目：${miss.join('、')}`)
+  if (!ws.length) throw bad('要放哪些项目')
+  for (const w of ws) put1('workspaces', { ...w!, group: group || undefined })
+  audit({ via: '—', action: 'workspace.group', target: ws.map((w) => w!.name).join('、'), level: '写', result: '成功', how: group ? `放进「${group}」` : '移出分组' })
+  return wsgroups.list(all<Workspace>('workspaces'))
+})
+/** 分组改名（to 空 = 解散，组里的项目变成不分组；改成已有的名字 = 合并） */
+route('POST', '/api/workspace-groups/rename', (c) => {
+  const from = wsgroups.cleanGroup(c.body?.from)
+  const to = wsgroups.cleanGroup(c.body?.to)
+  const ws = all<Workspace>('workspaces').filter((w) => w.group === from)
+  if (!from || !ws.length) throw bad(`没有「${from}」这个分组`)
+  for (const w of ws) put1('workspaces', { ...w, group: to || undefined })
+  audit({ via: '—', action: 'workspace.group', target: from, level: '写', result: '成功', how: to ? `改名为「${to}」` : '解散' })
+  return wsgroups.list(all<Workspace>('workspaces'))
+})
+/** 按仓库所属自动分：只动还没分组的项目，同一所属 2 个以上才成组 */
+route('POST', '/api/workspace-groups/auto', () => {
+  const sug = wsgroups.suggest(all<Workspace>('workspaces'))
+  for (const g of sug) for (const p of g.projects) { const w = get<Workspace>('workspaces', p.id); if (w) put1('workspaces', { ...w, group: g.group }) }
+  if (sug.length) audit({ via: '—', action: 'workspace.group', target: sug.map((g) => g.group).join('、'), level: '写', result: '成功', how: '按仓库所属自动分组' })
+  return { done: sug, ...wsgroups.list(all<Workspace>('workspaces')) }
 })
 /** 编译组件列表：每个要有名字（不重名）；已有的按编号保留流水线记录，新的分配编号 */
 function cleanBuilds(w: Workspace, list: any[]): build.BuildComp[] {
@@ -1744,7 +1807,7 @@ function cleanBuild(b: any, old?: build.BuildCfg): build.BuildCfg | undefined {
   if (kind === 'spring') out.spring = { tool: b.spring?.tool === 'gradle' ? 'gradle' : 'maven', jdk: Number(b.spring?.jdk) === 21 ? 21 : 17, task: s(b.spring?.task), jar: s(b.spring?.jar), dirs: Array.isArray(b.spring?.dirs) ? b.spring.dirs.map(String).slice(0, 10) : [] }
   if (provider === 'yunxiao') {
     if (!get<Credential>('credentials', String(b.yunxiao?.cred ?? ''))) throw bad('选一个 Codeup 凭证（个人访问令牌，要有流水线读写）')
-    out.yunxiao = { cred: String(b.yunxiao.cred), org: s(b.yunxiao?.org, 64), pipelineId: s(b.yunxiao?.pipelineId, 32) ?? old?.yunxiao?.pipelineId, image: s(b.yunxiao?.image), at: old?.yunxiao?.at }
+    out.yunxiao = { cred: String(b.yunxiao.cred), org: s(b.yunxiao?.org, 64), pipelineId: s(b.yunxiao?.pipelineId, 32) ?? old?.yunxiao?.pipelineId, image: s(b.yunxiao?.image), at: old?.yunxiao?.at, connection: b.yunxiao?.connection !== undefined ? s(b.yunxiao.connection, 80) : old?.yunxiao?.connection, conn: old?.yunxiao?.conn }
   }
   if (provider === 'github') out.github = { workflow: s(b.github?.workflow, 80)?.replace(/[^\w.-]/g, '') ?? old?.github?.workflow, at: old?.github?.at }
   if (provider === 'gitlab') out.gitlab = { at: old?.gitlab?.at }
@@ -1824,11 +1887,35 @@ function cleanDeploys(list: any[], old: Deploy[] = [], builds: build.BuildComp[]
     if (bid && bid !== 'none' && !builds.some((x) => x.id === bid)) throw bad(`发布环境「${name}」选的编译组件不在了`)
     if (!bid && builds.length > 1) throw bad(`发布环境「${name}」要选发哪个编译组件`)
     if (pkg && (bid === 'none' || (!bid && !builds.length))) throw bad(`发布环境「${name}」存进安装包：要先有编译组件（编出 apk / ipa / msix 这些的）`)
+    // 能发哪些分支（可以带 *）；只发哪个目标验证过的包；冻结窗口。没传 = 照旧
+    const branches = d.branches === undefined ? prev?.branches : (Array.isArray(d.branches) ? d.branches : [])
+      .map((x: unknown) => String(x ?? '').trim()).filter(Boolean).slice(0, 20)
+    for (const b of branches ?? []) if (!/^[\w*?][\w./*?-]{0,199}$/.test(b) || b.includes('..')) throw bad(`发布环境「${name}」的分支「${b}」写得不对（字母数字 . / - _，可以用 * 代表任意）`)
+    const freeze = d.freeze === undefined ? prev?.freeze : (Array.isArray(d.freeze) ? d.freeze : []).slice(0, 50).map((f: any) => {
+      const from = typeof f?.from === 'number' ? f.from : Date.parse(String(f?.from ?? ''))
+      const to = typeof f?.to === 'number' ? f.to : Date.parse(String(f?.to ?? ''))
+      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw bad(`发布环境「${name}」的冻结窗口时间不对：开始、结束都要有，结束要晚于开始`)
+      return { from, to, ...(f?.note ? { note: String(f.note).slice(0, 60) } : {}) }
+    }).filter((f: { to: number }) => f.to > Date.now()) // 过去了的不留
     return {
       id: prev?.id ?? uid('dp'), name, env, servers: pkg ? [] : servers, package: pkg, build: bid || undefined, dir: dir || undefined, script: String(d.script ?? '').trim().replace(/[^\w./-]/g, '') || undefined, command: command || undefined, sign, health: health || undefined,
       keep: Math.max(1, Math.min(Number(d.keep) || 5, 30)), ai: ['auto', 'ask', 'off'].includes(d.ai) ? d.ai : deployProtected({ env, servers }, (id) => get<Server>('servers', id)) ? 'ask' : 'auto', autoRollback: d.autoRollback !== false,
       last: prev?.last, lastOk: prev?.lastOk,
-    }
+      config: d.config === undefined ? prev?.config : d.config, // 项目配置走自己的接口；改发布目标别把它丢了
+      branches: branches?.length ? branches : undefined,
+      promoteFrom: (d.promoteFrom === undefined ? prev?.promoteFrom : String(d.promoteFrom || '')) || undefined,
+      freeze: freeze?.length ? freeze : undefined,
+    } as Deploy
+  })
+}
+/** promoteFrom 写的可以是目标名字：换成编号，自己不能从自己、要是同一个项目里的 */
+function linkPromote(list: Deploy[]): Deploy[] {
+  return list.map((d) => {
+    if (!d.promoteFrom) return d
+    const src = list.find((x) => x.id === d.promoteFrom || x.name === d.promoteFrom)
+    if (!src) throw bad(`发布环境「${d.name}」要发的「${d.promoteFrom}」不是这个项目的发布目标`)
+    if (src.id === d.id) throw bad(`发布环境「${d.name}」不能只发它自己验证过的包`)
+    return { ...d, promoteFrom: src.id }
   })
 }
 // 发布前看一眼：这个环境线上是哪个版本（最近一次成功的发布），这次会带上哪些提交（线上 → 远端最新）
@@ -1839,8 +1926,11 @@ route('GET', '/api/workspaces/:id/deploys/:did/changes', async (c) => {
   const ok = all<Release>('releases').filter((r) => r.ws === w.id && r.target === d.id && r.status === 'success').sort((a, b) => b.started - a.started)
   const online = ok[0]
   const on = { host: w.server, cwd: w.dir }
-  if (w.credential) await git(['fetch', '--quiet', 'origin', w.branch], { ...on, cred: w.credential, timeoutMs: 30_000 }).catch(() => null)
-  const ref = `origin/${w.branch}`
+  // 看哪个分支的提交：选了就是选的（要是这个目标能发的），不然项目分支
+  const qb = String(c.url.searchParams.get('branch') ?? '').trim()
+  const br = qb && releases.BRANCH_RE.test(qb) && !qb.includes('..') ? qb : w.branch
+  if (w.credential || br !== w.branch) await git(['fetch', '--quiet', 'origin', `+refs/heads/${br}:refs/remotes/origin/${br}`], { ...on, cred: w.credential, timeoutMs: 30_000 }).catch(() => null)
+  const ref = `origin/${br}`
   const range = online?.sha && (await git(['merge-base', '--is-ancestor', online.sha, ref], on).catch(() => ({ code: 1, out: '' }))).code === 0 ? [`${online.sha}..${ref}`] : [ref, '-n', '10']
   const log = await git(['log', '--format=%h%x1f%s%x1f%an%x1f%ct', '-n', '50', ...range], on).catch(() => ({ code: 1, out: '' }))
   await handBackDir(w.server, w.dir) // fetch 是 Opero 这边跑的：目录权限还给 AI 用户
@@ -1850,7 +1940,12 @@ route('GET', '/api/workspaces/:id/deploys/:did/changes', async (c) => {
     since: !!(online?.sha && range.length === 1),
     commits,
     // 能回滚到的：之前发成功、版本和线上不一样的（最多 10 个）
-    rollbacks: ok.filter((r) => r.version !== online?.version).slice(0, 10).map((r) => ({ id: r.id, version: r.version, at: r.started, by: r.by, note: r.note ?? '', kept: !!r.kept })),
+    rollbacks: ok.filter((r) => r.version !== online?.version).slice(0, 10).map((r) => ({ id: r.id, version: r.version, at: r.started, by: r.by, note: r.note ?? '', kept: !!r.kept, branch: r.branch })),
+    // 发布弹窗要的：能发哪些分支（null = 不限）、只能发哪个目标的包、能拿来直接发的别处的包、现在是不是冻结
+    branch: { rule: releases.branchRule(w, d), def: w.branch, last: ok[0]?.branch },
+    promoteFrom: d.promoteFrom ? (w.deploys ?? []).find((x) => x.id === d.promoteFrom)?.name ?? d.promoteFrom : null,
+    promotable: releases.promotable(w, d).map((r) => ({ id: r.id, target: r.targetName, version: r.version, sha: r.sha, branch: r.branch, at: r.started, by: r.by, note: r.note ?? '' })),
+    frozen: (() => { const f = releases.frozen(d); return f ? releases.freezeText(f) : null })(),
   }
 })
 route('POST', '/api/workspaces/:id/deploys/:did/run', (c) => {
@@ -1858,7 +1953,12 @@ route('POST', '/api/workspaces/:id/deploys/:did/run', (c) => {
   const d = w?.deploys?.find((x) => x.id === c.params.did)
   if (!w || !d) throw new HttpError(404, '没有这个发布环境')
   if (deployProtected(d, (id) => get<Server>('servers', id))) needVerify(c) // 发到生产（标成生产的环境、受保护的服务器）：验证本人
-  try { return releases.start(w, d.id, { by: '主人', note: c.body?.note ? String(c.body.note) : undefined }) } catch (e) { throw bad((e as Error).message) }
+  // branch：必须选；from：用别的发布的包（发布编号 / 目标名）；force：冻结窗口里也发（网页先让主人确认过）
+  const b = c.body ?? {}
+  try {
+    const from = b.from ? releases.resolveFrom(w, d, String(b.from)) : undefined
+    return releases.start(w, d.id, { by: '主人', note: b.note ? String(b.note) : undefined, branch: b.branch ? String(b.branch) : undefined, from, force: !!b.force })
+  } catch (e) { throw bad((e as Error).message, (e as { frozen?: boolean }).frozen ? 'FROZEN' : 'BAD_REQUEST') }
 })
 
 // ---------- 发布记录 ----------
@@ -1933,8 +2033,14 @@ route('POST', '/api/client-errors', (c) => {
   const { issue } = issues.report(reporter, { title: `网页${CLIENT_KIND[kind]}：${message.slice(0, 80)}`, key: `web:${kind}:${message.slice(0, 120)}:${at}`, severity: kind === 'render' || kind === 'blank' ? 'mid' : 'low', sample })
   return { ok: true, id: issue.id }
 }, { max: 64 * 1024 })
+// 一次处理好几条（会话右下角「待处理」勾选的）：交给员工的按员工合成一条消息
+route('POST', '/api/issues/batch', (c) => {
+  const b = c.body ?? {}
+  const ids = Array.isArray(b.ids) ? b.ids.map(String).slice(0, 200) : []
+  try { return issues.batch(ids, String(b.action ?? ''), { by: '主人', fixer: b.fixer ? String(b.fixer) : undefined, note: b.note ? String(b.note) : undefined, days: Number(b.days) || undefined }) } catch (e) { throw bad((e as Error).message) }
+})
 route('POST', '/api/issues/:id/action', (c) => {
-  try { return issues.act(c.params.id, String(c.body?.action ?? ''), { by: '主人', fixer: c.body?.fixer ? String(c.body.fixer) : undefined, note: c.body?.note ? String(c.body.note) : undefined }) } catch (e) { throw bad((e as Error).message) }
+  try { return issues.act(c.params.id, String(c.body?.action ?? ''), { by: '主人', fixer: c.body?.fixer ? String(c.body.fixer) : undefined, note: c.body?.note ? String(c.body.note) : undefined, days: Number(c.body?.days) || undefined }) } catch (e) { throw bad((e as Error).message) }
 })
 route('DELETE', '/api/issues/:id', (c) => { del1('issues', c.params.id); return { ok: true } })
 

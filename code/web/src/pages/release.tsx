@@ -3,8 +3,10 @@
 import { useEffect, useState } from 'react'
 import type { BuildComp, Deploy, LiveRelease, PkgPlatform, ReleaseStep, Server, Workspace } from '../types'
 import { toast, useStore } from '../store'
-import { call } from '../live'
-import { Empty, PageHeader, Segmented, Sheet, Tag } from '../components/ui'
+import { api, call } from '../live'
+import { Empty, InlineText, PageHeader, Segmented, Sheet, Tag } from '../components/ui'
+import { ChevronDown } from 'lucide-react'
+import { GroupMenu, groupsOf } from '../components/GroupPicker'
 import { IconCheck } from '../components/icons'
 import { headNav, type PageProps } from './nav'
 import { PackagesSection, PLATS } from '../components/Packages'
@@ -35,6 +37,7 @@ function envLabel(d: Deploy, servers: Server[]) {
   const prod = (!!d.env && PROD.test(d.env)) || svs.some((s) => s.protect ?? PROD.test(s.env))
   return { text: d.env || envs.join(' / ') || '—', prod }
 }
+const GRP_CLOSED = 'opero.projGroupsClosed'
 const releasesOf = (list: LiveRelease[], wid: string, did?: string) => list.filter((r) => r.ws === wid && (!did || r.target === did)).sort((a, b) => b.started - a.started)
 
 // ======================= 看板 =======================
@@ -56,6 +59,56 @@ function Board({ nav, list, wss }: { nav: Nav; list: LiveRelease[]; wss: Workspa
   const okN = done.filter((r) => r.status === 'success').length
   const avg = done.filter((r) => r.ended).reduce((a, r) => a + (r.ended! - r.started), 0) / Math.max(1, done.filter((r) => r.ended).length)
   const rows = [...list].filter((r) => (tab === 'all' || r.status === tab) && (!ws || r.ws === ws)).sort((a, b) => b.started - a.started).slice(0, 50)
+  // 分组（components/GroupPicker.tsx）：有分组才按分组分块（每块能收起，记在这台浏览器上），没分组的放最后
+  const [menu, setMenu] = useState<{ w: Workspace; x: number; y: number } | null>(null)
+  const [closed, setClosed] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(GRP_CLOSED) ?? '[]') } catch { return [] } })
+  const fold = (k: string) => setClosed((c) => { const n = c.includes(k) ? c.filter((x) => x !== k) : [...c, k]; localStorage.setItem(GRP_CLOSED, JSON.stringify(n)); return n })
+  const groups = groupsOf(wss)
+  const sections = groups.length
+    ? [...groups.map((g) => ({ key: `g:${g}`, group: g, list: wss.filter((w) => w.group === g) })), { key: 'none', group: '', list: wss.filter((w) => !w.group) }].filter((x) => x.list.length)
+    : [{ key: 'all', group: '', list: wss }]
+  // 项目多了、还没怎么分：给一个「按仓库所属自动分组」（后台算建议，只动没分组的）
+  const [sug, setSug] = useState<{ group: string; projects: { name: string }[] }[]>([])
+  const ungrouped = wss.filter((w) => !w.group).length
+  useEffect(() => { if (ungrouped >= 6) api<{ suggest: typeof sug }>('GET', '/api/workspace-groups').then((r) => setSug(r.suggest)).catch(() => setSug([])); else setSug([]) }, [ungrouped])
+  const autoGroup = async () => {
+    if (!confirm(`按仓库所属分组：\n${sug.map((g) => `${g.group}：${g.projects.map((p) => p.name).join('、')}`).join('\n')}\n\n只动还没分组的项目，之后右键卡片能改`)) return
+    if (await call('POST', '/api/workspace-groups/auto', {}, '已分好组')) setSug([])
+  }
+  const card = (w: Workspace) => {
+    const deploys = w.deploys ?? []
+    return (
+      <div key={w.id} className="rel-card2" onClick={() => nav.push({ page: 'workspace', params: { id: w.id } })}
+        onContextMenu={(e) => { e.preventDefault(); setMenu({ w, x: e.clientX, y: e.clientY }) }}>
+        <div className="rel-card2-head">
+          <span className="rel-tile">{w.name.slice(0, 1).toUpperCase()}</span>
+          <span className="rel-card2-title"><b>{w.name}{(w as Workspace & { error?: string }).error && <Tag tone="danger">有问题</Tag>}</b><small className="mono" data-no-i18n="">{repoShort(w.repo)}</small></span>
+        </div>
+        <div className="rel-chips">
+          <span className="rel-chip">{buildText(w)}</span>
+          <span className="rel-chip mono" data-no-i18n="">{w.branch}</span>
+        </div>
+        <div className="rel-lines">
+          {deploys.length === 0 && <div className="rel-line idle"><span className="rel-line-name">还没有发布环境</span><span /><button className="rel-link" onClick={(e) => { e.stopPropagation(); nav.push({ page: 'workspace', params: { id: w.id } }) }}>让员工配</button></div>}
+          {deploys.slice(0, 5).map((d) => {
+            const rs = releasesOf(list, w.id, d.id)
+            const last = rs[0]
+            const online = rs.find((r) => r.status === 'success')
+            const st = !last ? 'idle' : last.status === 'running' ? 'run' : last.status === 'success' ? 'ok' : 'bad'
+            return (
+              <div key={d.id} className={'rel-line ' + st} title={last ? `线上 ${online?.version ?? '—'} · 最近一次 ${last.version || '…'} ${ST[last.status].label} · ${at(last.started)}` : '还没发布过'}
+                onClick={(e) => { e.stopPropagation(); nav.push(last ? { page: 'release', params: { id: last.id } } : { page: 'workspace', params: { id: w.id } }) }}>
+                <span className="rel-line-name">{d.name}</span>
+                <span className="rel-line-ver mono" data-no-i18n="">{online?.version || '—'}</span>
+                <span className="rel-line-when">{last ? (last.status === 'running' ? '发布中…' : at(last.started)) : '还没发布过'}</span>
+              </div>
+            )
+          })}
+          {deploys.length > 5 && <div className="rel-more">{`还有 ${deploys.length - 5} 个`}</div>}
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="page">
       <PageHeader title="项目" sub="员工干活的代码仓库，和它们发到哪、线上是哪个版本；点一个项目进去发布、编译、管员工" {...headNav(nav)}
@@ -70,42 +123,22 @@ function Board({ nav, list, wss }: { nav: Nav; list: LiveRelease[]; wss: Workspa
           <div><b className={list.some((r) => r.status === 'running') ? 'run' : ''}>{list.filter((r) => r.status === 'running').length}</b><span>正在发</span></div>
         </div>
         <div className="rel-note">发布 = 编译（本地或流水线）→ 核对产物 → 发到服务器 → 部署 → 检查，失败自动退回上一版；每一步都有记录。环境怎么配，在项目里跟员工说一句就行。</div>
+        {sug.length > 0 && <div className="grp-note">{`项目多了可以分组：${sug.length} 组能按仓库所属自动分好`} <button className="btn ghost sm" onClick={autoGroup}>自动分组</button></div>}
         {wss.length === 0 && <Empty>还没有项目：点右上「+ 接入项目」，接一个 GitHub / Codeup / Gitee 仓库</Empty>}
-        <div className="rel-grid">
-          {wss.map((w) => {
-            const deploys = w.deploys ?? []
-            return (
-              <div key={w.id} className="rel-card2" onClick={() => nav.push({ page: 'workspace', params: { id: w.id } })}>
-                <div className="rel-card2-head">
-                  <span className="rel-tile">{w.name.slice(0, 1).toUpperCase()}</span>
-                  <span className="rel-card2-title"><b>{w.name}{(w as Workspace & { error?: string }).error && <Tag tone="danger">有问题</Tag>}</b><small className="mono" data-no-i18n="">{repoShort(w.repo)}</small></span>
-                </div>
-                <div className="rel-chips">
-                  <span className="rel-chip">{buildText(w)}</span>
-                  <span className="rel-chip mono" data-no-i18n="">{w.branch}</span>
-                </div>
-                <div className="rel-lines">
-                  {deploys.length === 0 && <div className="rel-line idle"><span className="rel-line-name">还没有发布环境</span><span /><button className="rel-link" onClick={(e) => { e.stopPropagation(); nav.push({ page: 'workspace', params: { id: w.id } }) }}>让员工配</button></div>}
-                  {deploys.slice(0, 5).map((d) => {
-                    const rs = releasesOf(list, w.id, d.id)
-                    const last = rs[0]
-                    const online = rs.find((r) => r.status === 'success')
-                    const st = !last ? 'idle' : last.status === 'running' ? 'run' : last.status === 'success' ? 'ok' : 'bad'
-                    return (
-                      <div key={d.id} className={'rel-line ' + st} title={last ? `线上 ${online?.version ?? '—'} · 最近一次 ${last.version || '…'} ${ST[last.status].label} · ${at(last.started)}` : '还没发布过'}
-                        onClick={(e) => { e.stopPropagation(); nav.push(last ? { page: 'release', params: { id: last.id } } : { page: 'workspace', params: { id: w.id } }) }}>
-                        <span className="rel-line-name">{d.name}</span>
-                        <span className="rel-line-ver mono" data-no-i18n="">{online?.version || '—'}</span>
-                        <span className="rel-line-when">{last ? (last.status === 'running' ? '发布中…' : at(last.started)) : '还没发布过'}</span>
-                      </div>
-                    )
-                  })}
-                  {deploys.length > 5 && <div className="rel-more">{`还有 ${deploys.length - 5} 个`}</div>}
-                </div>
+        {groups.length > 0 && <div className="grp-note">右键卡片（手机上进项目点名字下面的分组）换分组；点分组名改名；也可以跟员工说「把 a、b 放进 xxx」</div>}
+        {sections.map((sec) => (
+          <div key={sec.key} className="grp-sec">
+            {groups.length > 0 && (
+              <div className={'grp-head' + (closed.includes(sec.key) ? ' closed' : '')}>
+                <button type="button" className="grp-fold" onClick={() => fold(sec.key)} title={closed.includes(sec.key) ? '展开' : '收起'}><ChevronDown size={16} /></button>
+                {sec.group ? <InlineText value={sec.group} max={20} onSave={(v) => call('POST', '/api/workspace-groups/rename', { from: sec.group, to: v }, v === sec.group ? undefined : `已改成「${v}」`)} /> : <b>没分组</b>}
+                <small>{sec.list.length}</small>
               </div>
-            )
-          })}
-        </div>
+            )}
+            {!closed.includes(sec.key) && <div className="rel-grid">{sec.list.map(card)}</div>}
+          </div>
+        ))}
+        {menu && <GroupMenu w={menu.w} at={menu} onClose={() => setMenu(null)} />}
 
         <div className="rel-h3"><h3>发布记录</h3>
           <div className="rel-filter">
@@ -159,6 +192,19 @@ export function platformOf(w: Workspace, d?: Deploy): Plat {
   if (/\bmac\b|macos/.test(t)) return 'mac'
   if (/windows|\bwin\b/.test(t)) return 'windows'
   return 'web'
+}
+
+/** 发布目标的护栏写成一行字（怎么设跟员工说：release_target_set 的 branches / promoteFrom / freeze） */
+const frozenNow = (d: Deploy) => (d.freeze ?? []).find((f) => f.from <= Date.now() && Date.now() < f.to)
+function guardText(w: Workspace, d: Deploy, prod: boolean, all: Deploy[]): string {
+  const rule = d.branches?.length ? d.branches : prod ? [w.branch] : null
+  const src = d.promoteFrom ? all.find((x) => x.id === d.promoteFrom)?.name : ''
+  const fz = frozenNow(d)
+  const next = (d.freeze ?? []).filter((f) => f.from > Date.now()).sort((a, b) => a.from - b.from)[0]
+  return [
+    src ? `只发「${src}」验证过的包` : rule ? `只发 ${rule.join('、')}` : '',
+    fz ? `冻结中，到 ${at(fz.to)}${fz.note ? `（${fz.note}）` : ''}` : next ? `${at(next.from)} 起冻结${next.note ? `（${next.note}）` : ''}` : '',
+  ].filter(Boolean).join(' · ')
 }
 
 export function ReleaseSection({ w, nav }: { w: Workspace; nav: Nav }) {
@@ -233,6 +279,7 @@ export function ReleaseSection({ w, nav }: { w: Workspace; nav: Nav }) {
                         <small>最近一次</small><span className="mono" data-no-i18n="">{last.version || '…'}</span><Tag tone={ST[last.status].tone}>{ST[last.status].label}</Tag><span className="rel-cur-sub">{at(last.started)}</span>
                       </button>
                     )}
+                    {guardText(w, d, env.prod, deploys) && <div className={'rel-env-guard' + (frozenNow(d) ? ' frozen' : '')}>{guardText(w, d, env.prod, deploys)}</div>}
                     <div className="rel-env-foot">
                       <button className="btn primary sm" disabled={running} onClick={() => setDlg({ d, mode: 'release' })}>{running ? '发布中…' : '发布'}</button>
                       {!d.package && <button className="btn default sm" disabled={!canRollback || running} onClick={() => setDlg({ d, mode: 'rollback' })}>回滚</button>}
@@ -252,6 +299,7 @@ export function ReleaseSection({ w, nav }: { w: Workspace; nav: Nav }) {
                   <span className="rel-rec-plat">{platLabel(cur!)}</span>
                   <span className="rel-rec-env">{r.targetName}</span>
                   <span className="rel-rec-ver mono" data-no-i18n="">{r.version || '…'}</span>
+                  <span className="rel-rec-br mono" data-no-i18n="" title={r.fromLabel ? `用 ${r.fromLabel} 的包` : '分支'}>{r.fromLabel ? `← ${r.fromLabel}` : r.branch ?? ''}</span>
                   <span className="rel-rec-st"><Tag tone={ST[r.status].tone}>{r.rollbackOf ? '回滚' : ST[r.status].label}</Tag></span>
                 </button>
               ))}
@@ -266,57 +314,144 @@ export function ReleaseSection({ w, nav }: { w: Workspace; nav: Nav }) {
 }
 
 // ======================= 发布 / 回滚弹窗 =======================
+interface Promo { id: string; target: string; version: string; sha: string; branch?: string; at: number; by: string; note: string }
 interface Changes {
   online: { id: string; version: string; sha: string; at: number; by: string } | null
   since: boolean
   commits: { sha: string; subject: string; author: string; at: number; unfinished: boolean }[]
-  rollbacks: { id: string; version: string; at: number; by: string; note: string; kept: boolean }[]
+  rollbacks: { id: string; version: string; at: number; by: string; note: string; kept: boolean; branch?: string }[]
+  /** 能发哪些分支（null = 不限）；只能发哪个目标的包；能直接拿来发的别处的包；冻结中（说明） */
+  branch?: { rule: string[] | null; def: string; last?: string }
+  promoteFrom?: string | null
+  promotable?: Promo[]
+  frozen?: string | null
 }
+const globRe = (p: string) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`)
+/** 发布弹窗：发什么（分支必须选；或者用别的环境验证过的那一份包）→ 会带上哪些提交 → 说明 → 开始。回滚：选一个版本 */
 function ReleaseSheet({ w, d, mode, servers, nav, onClose }: { w: Workspace; d: Deploy; mode: 'release' | 'rollback'; servers: Server[]; nav: Nav; onClose: () => void }) {
   const [c, setC] = useState<Changes | null>(null)
   const [note, setNote] = useState('')
   const [pick, setPick] = useState('')
   const [busy, setBusy] = useState(false)
+  const [src, setSrc] = useState<'branch' | 'promote'>('branch')
+  const [branch, setBranch] = useState('')
+  const [remote, setRemote] = useState<string[] | null>(null)
+  const [loadingCommits, setLoadingCommits] = useState(false)
   const env = envLabel(d, servers)
+  const base = `/api/workspaces/${w.id}/deploys/${d.id}/changes`
   useEffect(() => {
-    void call<Changes>('GET', `/api/workspaces/${w.id}/deploys/${d.id}/changes`).then((x) => {
+    void call<Changes>('GET', base).then((x) => {
       // 读不到（后台还是旧版本、仓库连不上）也照样能发，只是看不到提交清单
       if (!x) { setC({ online: null, since: false, commits: [], rollbacks: [] }); return }
-      setC(x)
-      if (mode === 'release' && x.since) setNote(x.commits.filter((m) => !m.unfinished).slice(0, 5).map((m) => m.subject).join('；').slice(0, 300))
+      setC({ ...x, commits: [] }) // 提交清单等选了分支再看
       if (mode === 'rollback') setPick(x.rollbacks[0]?.id ?? '')
+      const ps = x.promotable ?? []
+      if (x.promoteFrom) { setSrc('promote'); if (ps.length === 1) setPick(ps[0].id) }
+      // 只有一个能发的分支（比如生产只能项目分支）：直接就是它，写在那儿
+      const fixed = x.branch?.rule?.length === 1 && !/[*?]/.test(x.branch.rule[0]) ? x.branch.rule[0] : ''
+      if (fixed) setBranch(fixed)
     })
-  }, [w.id, d.id, mode])
+  }, [w.id, d.id, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  // 能选的分支：限定了具体名字就是那几个；不限 / 带 * 的从远端列出来再按规则筛
+  const rule = c?.branch?.rule ?? null
+  const literal = rule && rule.every((p) => !/[*?]/.test(p))
+  useEffect(() => {
+    if (mode !== 'release' || !c || literal || remote) return
+    api<{ branches: string[] }>('GET', `/api/workspaces/${w.id}/branches`).then((r) => setRemote(r.branches)).catch(() => setRemote([]))
+  }, [c, literal]) // eslint-disable-line react-hooks/exhaustive-deps
+  const options = literal ? rule! : (remote ?? []).filter((b) => !rule || rule.some((p) => globRe(p).test(b)))
+  // 选了分支：看这个分支会带上哪些提交
+  useEffect(() => {
+    if (mode !== 'release' || src !== 'branch' || !branch || !c) return
+    setLoadingCommits(true)
+    void call<Changes>('GET', `${base}?branch=${encodeURIComponent(branch)}`).then((x) => {
+      setLoadingCommits(false)
+      if (!x) return
+      setC((o) => (o ? { ...o, commits: x.commits, since: x.since } : o))
+      if (x.since && !note) setNote(x.commits.filter((m) => !m.unfinished).slice(0, 5).map((m) => m.subject).join('；').slice(0, 300))
+    })
+  }, [branch, src, !!c]) // eslint-disable-line react-hooks/exhaustive-deps
+  const ps = c?.promotable ?? []
+  const promo = ps.find((x) => x.id === pick)
+  const ready = mode === 'rollback' ? !!pick : src === 'promote' ? !!promo : !!branch
   const go = async () => {
+    let force = false
+    if (mode === 'release' && c?.frozen) {
+      if (!confirm(`「${d.name}」现在在冻结窗口里：${c.frozen}\n确定要发？`)) return
+      force = true
+    }
     setBusy(true)
     const r = mode === 'release'
-      ? await call<{ id: string }>('POST', `/api/workspaces/${w.id}/deploys/${d.id}/run`, { note: note.trim() || undefined }, '已开始发布')
+      ? await call<{ id: string }>('POST', `/api/workspaces/${w.id}/deploys/${d.id}/run`, { note: note.trim() || undefined, ...(src === 'promote' ? { from: pick } : { branch }), ...(force ? { force: true } : {}) }, '已开始发布')
       : await call<{ id: string }>('POST', `/api/releases/${pick}/rollback`, undefined, '已开始回滚')
     setBusy(false)
     if (r) { onClose(); nav.push({ page: 'release', params: { id: r.id } }) }
   }
   const unfinished = c?.commits.filter((m) => m.unfinished).length ?? 0
+  const comp = compOfDeploy(w, d)
   return (
     <Sheet title={`${mode === 'release' ? '发布' : '回滚'} · ${w.name} → ${d.name}`} onClose={onClose} size="lg">
       <div className="rel-dlg">
         <div className="rel-envline"><span className={'rel-env-tag' + (env.prod ? ' prod' : '')}>{env.text}</span><b>{d.name}</b><small>线上版本</small><span className="mono" data-no-i18n="">{c?.online?.version ?? (c ? '还没发布过' : '…')}</span></div>
         {!c && <p className="sub">在读…</p>}
+        {c?.frozen && mode === 'release' && <div className="banner b-warn">{`冻结中：${c.frozen}。要发会再问你一次`}</div>}
         {c && mode === 'release' && (
           <>
-            <div className="rel-dlg-label">{c.since ? `这次会带上的提交 · ${c.commits.length}` : '线上版本对不上提交，下面是远端最近的提交'}</div>
-            {c.commits.length === 0 ? <p className="sub">远端最新就是线上这个版本：再发一次等于重装同一版</p> : (
-              <div className="rel-commits">
-                {c.commits.map((m) => (
-                  <div key={m.sha} className={'rel-commit' + (m.unfinished ? ' bad' : '')}>
-                    <span className="mono" data-no-i18n="">{m.sha}</span><span className="rel-commit-sub" data-no-i18n="">{m.subject}</span><span className="rel-commit-who">{m.author} · {at(m.at)}</span>
-                  </div>
-                ))}
-              </div>
+            {/* 发什么：分支（必须选）或者别的环境验证过的那一份包 */}
+            {comp && ps.length > 0 && !c.promoteFrom && (
+              <Segmented value={src} onChange={(v) => { setSrc(v); setPick('') }} options={[{ value: 'branch', label: '从分支编译' }, { value: 'promote', label: '用验证过的包' }]} />
             )}
-            {unfinished > 0 && <div className="banner b-warn">{`有 ${unfinished} 个提交标着「[未完成]」（员工中途停下自动提交的），确认代码能用再发`}</div>}
+            {src === 'branch' && (
+              <>
+                <div className="rel-dlg-label">分支{rule ? <small className="rel-dlg-rule">{`这个环境只能发 ${rule.join('、')}`}</small> : null}</div>
+                {literal && rule!.length === 1
+                  ? <div className="rel-branch-fixed mono" data-no-i18n="">{rule![0]}</div>
+                  : !literal && remote?.length === 0
+                  // 读不到远端分支（仓库连不上）：自己写
+                  ? <input className="mono rel-branch" defaultValue={branch} placeholder="读不到分支列表：写分支名，比如 develop" onBlur={(e) => setBranch(e.target.value.trim())} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+                  : <select className="ctl-select rel-branch" value={branch} onChange={(e) => setBranch(e.target.value)}>
+                    <option value="">{remote === null && !literal ? '在读分支…' : '选一个分支'}</option>
+                    {[...new Set([...(c.branch?.last && options.includes(c.branch.last) ? [c.branch.last] : []), ...(options.includes(c.branch?.def ?? '') ? [c.branch!.def] : []), ...options])].map((b) => (
+                      <option key={b} value={b}>{b}{b === c.branch?.last ? '（上次发的）' : b === c.branch?.def ? '（项目分支）' : ''}</option>
+                    ))}
+                  </select>}
+                {branch && (
+                  <>
+                    <div className="rel-dlg-label">{loadingCommits ? '在读提交…' : c.since ? `这次会带上的提交 · ${c.commits.length}` : `${branch} 最近的提交`}</div>
+                    {!loadingCommits && (c.commits.length === 0 ? <p className="sub">{c.since ? `${branch} 最新就是线上这个版本：再发一次等于重装同一版` : '看不到这个分支的提交（项目的代码还没拉到这台），照样能发'}</p> : (
+                      <div className="rel-commits">
+                        {c.commits.map((m) => (
+                          <div key={m.sha} className={'rel-commit' + (m.unfinished ? ' bad' : '')}>
+                            <span className="mono" data-no-i18n="">{m.sha}</span><span className="rel-commit-sub" data-no-i18n="">{m.subject}</span><span className="rel-commit-who">{m.author} · {at(m.at)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                    {unfinished > 0 && <div className="banner b-warn">{`有 ${unfinished} 个提交标着「[未完成]」（员工中途停下自动提交的），确认代码能用再发`}</div>}
+                  </>
+                )}
+              </>
+            )}
+            {src === 'promote' && (
+              <>
+                <div className="rel-dlg-label">{c.promoteFrom ? `用「${c.promoteFrom}」发成功过的哪一份（同一个包，不重新编）` : '用哪一份（别的环境发成功过的同一个包，不重新编）'}</div>
+                {ps.length === 0 ? <p className="sub">{c.promoteFrom ? `「${c.promoteFrom}」还没有能用的包：先发「${c.promoteFrom}」，验证好了再来` : '没有能用的'}</p> : (
+                  <div className="rel-rbs">
+                    {ps.map((r) => (
+                      <label key={r.id} className={'rel-rb promo' + (pick === r.id ? ' on' : '')}>
+                        <input type="radio" checked={pick === r.id} onChange={() => setPick(r.id)} />
+                        <span className="rel-rb-tgt">{r.target}</span>
+                        <span className="mono" data-no-i18n="">{r.version}</span>
+                        <span className="rel-commit-who">{`${r.branch ? `${r.branch} · ` : ''}${r.sha.slice(0, 7)} · ${at(r.at)} · ${r.by}`}{r.note ? ` · ${r.note.slice(0, 40)}` : ''}{r.id === ps.find((x) => x.target === r.target)?.id ? <Tag tone="ok">{`${r.target} 线上`}</Tag> : null}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
             <div className="rel-dlg-label">说明（可选）</div>
             <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="这次改了什么" />
-            <p className="field-hint">{compOfDeploy(w, d) ? `会先编译「${compOfDeploy(w, d)!.name}」（远端最新提交）` : '会在服务器上跑部署命令'}，发到 {d.servers.map((id) => servers.find((s) => s.id === id)?.name ?? id).join('、')}{d.health ? '，发完检查' : ''}；失败自动退回上一版。{env.prod ? '这是生产环境，会要你验证本人。' : ''}</p>
+            <p className="field-hint">{src === 'promote' ? (promo ? `用 ${promo.target} ${promo.version} 的包，不重新编` : '用选的那一份包，不重新编') : comp ? `会先编译「${comp.name}」（${branch || '选的分支'}远端最新提交）` : '会在服务器上跑部署命令'}，发到 {d.package ? '安装包' : d.servers.map((id) => servers.find((s) => s.id === id)?.name ?? id).join('、')}{d.health ? '，发完检查' : ''}；失败自动退回上一版。{env.prod ? '这是生产环境，会要你验证本人。' : ''}</p>
           </>
         )}
         {c && mode === 'rollback' && (
@@ -328,7 +463,7 @@ function ReleaseSheet({ w, d, mode, servers, nav, onClose }: { w: Workspace; d: 
                   <label key={r.id} className={'rel-rb' + (pick === r.id ? ' on' : '')}>
                     <input type="radio" checked={pick === r.id} onChange={() => setPick(r.id)} />
                     <span className="mono" data-no-i18n="">{r.version}</span>
-                    <span className="rel-commit-who">{at(r.at)} · {r.by}{r.note ? ` · ${r.note.slice(0, 40)}` : ''}</span>
+                    <span className="rel-commit-who">{at(r.at)} · {r.by}{r.branch ? ` · ${r.branch}` : ''}{r.note ? ` · ${r.note.slice(0, 40)}` : ''}</span>
                     <Tag tone={r.kept ? 'ok' : 'mute'}>{r.kept ? '产物还在' : '已清理，会重新编'}</Tag>
                   </label>
                 ))}
@@ -339,7 +474,7 @@ function ReleaseSheet({ w, d, mode, servers, nav, onClose }: { w: Workspace; d: 
         )}
         <div className="row-actions">
           <button className="btn ghost" onClick={onClose}>取消</button>
-          <button className={'btn ' + (mode === 'rollback' ? 'danger' : 'primary')} disabled={busy || !c || (mode === 'rollback' && !pick)} onClick={go}>{busy ? '在开始…' : mode === 'release' ? '开始发布' : '开始回滚'}</button>
+          <button className={'btn ' + (mode === 'rollback' ? 'danger' : 'primary')} disabled={busy || !c || !ready} onClick={go}>{busy ? '在开始…' : mode === 'release' ? (ready ? '开始发布' : src === 'promote' ? '先选用哪一份' : '先选分支') : '开始回滚'}</button>
         </div>
       </div>
     </Sheet>
@@ -382,6 +517,7 @@ export function LiveReleasePage({ params, nav }: PageProps) {
           <div className="rel-meta">
             <span>{x.by}</span><span>{at(x.started)}</span>{x.ended && <span>耗时 {took(x)}</span>}
             {svNames.length > 0 && <span>发到 {svNames.join('、')}</span>}
+            {x.fromLabel ? <span>{`用 ${x.fromLabel} 的包，没重新编`}</span> : x.branch ? <span className="mono" data-no-i18n="">{`⎇ ${x.branch}`}</span> : null}
             {x.sha && <span className="mono" data-no-i18n="">{x.sha.slice(0, 7)}</span>}
             {x.kept !== undefined && x.status === 'success' && <span>{x.kept ? '产物留着（能回滚）' : '产物已清掉'}</span>}
           </div>

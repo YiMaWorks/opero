@@ -1,5 +1,7 @@
-// 问题清单：员工巡检日志（log_scan）发现的线上问题记在这里（issue_report），同一个问题按 key 合并计数。
-// 新出现的严重问题发一张卡片给主人：修复（交给负责那个项目的员工）/ 已知 / 忽略 7 天；别的只记着，不打扰。
+// 项目的「待处理」（以前叫问题清单）：员工记下来、主人来处理的事。同一个问题按 key 合并计数。
+//   线上问题（kind 没写 = prod）：日志扫描 / 员工巡检记的；新出现的严重问题发一张卡片给主人：修复 / 已知 / 忽略 7 天。
+//   别的（bug 代码里的问题 / idea 优化建议 / decide 要主人定的 / todo 没做完的）：员工用 issue_report 记（可以一次好几条），
+//   不发卡片，在会话右下角「待处理」里看。主人：交给员工修（好几条合成一条消息）/ 以后再说（到时间回来）/ 不用修（同样的不再进来）。
 import { all, db, get, put, uid } from './db.ts'
 import { emit } from './bus.ts'
 import { audit, empSays, patchMsg } from './chat.ts'
@@ -10,13 +12,27 @@ import type { Card, Employee, Issue, Message, Server, Workspace } from './types.
 const save = (i: Issue) => { put('issues', i); emit({ t: 'put', coll: 'issues', item: i }); return i }
 const SEV: Record<string, Issue['severity']> = { high: 'high', mid: 'mid', low: 'low', 严重: 'high', 一般: 'mid', 轻微: 'low' }
 const SEV_ZH = { high: '严重', mid: '一般', low: '轻微' }
-
-export function list(o: { status?: string } = {}): Issue[] {
-  return all<Issue>('issues').filter((i) => !o.status || i.status === o.status).sort((a, b) => b.last - a.last)
+const KINDS = ['prod', 'bug', 'idea', 'decide', 'todo'] as const
+export const KIND_ZH: Record<NonNullable<Issue['kind']>, string> = { prod: '线上问题', bug: '代码问题', idea: '优化建议', decide: '要你定', todo: '没做完' }
+const kindOf = (v: unknown): Issue['kind'] => (KINDS as readonly string[]).includes(String(v)) ? (v as Issue['kind']) : undefined
+/** 同一个问题又来了：状态怎么变。修好的 / 暂时忽略到期的回到待处理；「不用修」（没有到期时间）、以后再说、已知、在修的不动 */
+function again(old: Issue, now: number): Partial<Issue> {
+  const reopened = old.status === 'fixed' || (old.status === 'ignored' && !!old.ignoreUntil && old.ignoreUntil <= now)
+  return reopened ? { status: 'new', note: old.status === 'fixed' ? '修过以后又出现了' : old.note, ignoreUntil: undefined } : {}
 }
 
+export function list(o: { status?: string; workspace?: string; kind?: string } = {}): Issue[] {
+  return all<Issue>('issues').filter((i) => (!o.status || i.status === o.status) && (!o.workspace || i.workspace === o.workspace) && (!o.kind || (i.kind ?? 'prod') === o.kind)).sort((a, b) => b.last - a.last)
+}
+
+// 「以后再说」到时间了：回到待处理
+setInterval(() => {
+  const now = Date.now()
+  for (const i of all<Issue>('issues')) if (i.status === 'later' && (i.ignoreUntil ?? 0) <= now) save({ ...i, status: 'new', ignoreUntil: undefined, note: '以后再说的时间到了' })
+}, 10 * 60_000).unref?.()
+
 /** 员工报一个问题：有同 key 的就加次数，没有就新建；新的严重问题发卡片给主人 */
-export function report(emp: Employee, a: { title?: string; key?: string; severity?: string; server?: string; workspace?: string; sample?: string; cause?: string; count?: number }): { issue: Issue; isNew: boolean } {
+export function report(emp: Employee, a: { title?: string; key?: string; severity?: string; server?: string; workspace?: string; sample?: string; cause?: string; count?: number; kind?: string; detail?: string }): { issue: Issue; isNew: boolean } {
   const title = String(a.title ?? '').trim().slice(0, 120)
   if (!title) throw new Error('要有标题')
   const key = String(a.key ?? title).trim().slice(0, 200)
@@ -24,20 +40,23 @@ export function report(emp: Employee, a: { title?: string; key?: string; severit
   const n = Math.max(1, Math.round(Number(a.count) || 1))
   const sv = a.server ? all<Server>('servers').find((s) => s.id === a.server || s.name === a.server) : undefined
   const ws = a.workspace ? all<Workspace>('workspaces').find((w) => w.id === a.workspace || w.name === a.workspace) : undefined
-  const old = all<Issue>('issues').find((i) => i.key === key)
+  const kind = kindOf(a.kind)
+  const detail = a.detail ? String(a.detail).slice(0, 8000) : undefined
+  // 同一个问题：同一个项目里同 key（线上问题的 key 本来就带着出错位置，全局对得上就算）
+  const old = all<Issue>('issues').find((i) => i.key === key && (!kind || !ws || i.workspace === ws.id))
   if (old) {
-    const ignored = old.status === 'ignored' && (old.ignoreUntil ?? 0) > now
-    const reopened = old.status === 'fixed' || (old.status === 'ignored' && !ignored)
-    const next = save({ ...old, count: old.count + n, last: now, sample: a.sample ? String(a.sample).slice(0, 4000) : old.sample, cause: a.cause ? String(a.cause).slice(0, 1000) : old.cause, ...(reopened ? { status: 'new', note: old.status === 'fixed' ? '修过以后又出现了' : old.note } : {}) })
-    if (reopened && next.severity === 'high') ask(emp, next)
+    const ch = again(old, now)
+    const next = save({ ...old, count: old.count + n, last: now, sample: a.sample ? String(a.sample).slice(0, 4000) : old.sample, cause: a.cause ? String(a.cause).slice(0, 1000) : old.cause, ...(detail ? { detail } : {}), ...ch })
+    if (ch.status === 'new' && next.severity === 'high' && (next.kind ?? 'prod') === 'prod') ask(emp, next)
     return { issue: next, isNew: false }
   }
   const issue = save({
-    id: uid('is'), title, key, severity: SEV[String(a.severity ?? '')] ?? 'mid', status: 'new', count: n, first: now, last: now,
+    id: uid('is'), title, key, ...(kind && kind !== 'prod' ? { kind } : {}), ...(detail ? { detail } : {}), severity: SEV[String(a.severity ?? '')] ?? 'mid', status: 'new', count: n, first: now, last: now,
     server: sv?.id, workspace: ws?.id, sample: String(a.sample ?? '').slice(0, 4000), cause: a.cause ? String(a.cause).slice(0, 1000) : undefined, reporter: emp.id,
   })
-  audit({ via: emp.name, action: 'issue.new', target: title, level: '读', result: '成功', how: SEV_ZH[issue.severity] })
-  if (issue.severity === 'high') ask(emp, issue)
+  audit({ via: emp.name, action: 'issue.new', target: title, level: '读', result: '成功', how: `${KIND_ZH[issue.kind ?? 'prod']} · ${SEV_ZH[issue.severity]}` })
+  // 只有线上的严重问题发卡片打扰主人；别的记在「待处理」里
+  if (issue.severity === 'high' && (issue.kind ?? 'prod') === 'prod') ask(emp, issue)
   return { issue, isNew: true }
 }
 
@@ -47,11 +66,10 @@ export function recordLog(a: { key: string; title: string; severity: Issue['seve
   const now = Date.now()
   const old = all<Issue>('issues').find((i) => i.key === a.key)
   if (old) {
-    const ignored = old.status === 'ignored' && (old.ignoreUntil ?? 0) > now
-    const reopened = old.status === 'fixed' || (old.status === 'ignored' && !ignored)
+    const ch = again(old, now)
     const sev = (['low', 'mid', 'high'] as const).indexOf(a.severity) > (['low', 'mid', 'high'] as const).indexOf(old.severity) ? a.severity : old.severity
-    const issue = save({ ...old, count: old.count + a.count, last: now, severity: sev, sample: a.sample || old.sample, ...(reopened ? { status: 'new', note: old.status === 'fixed' ? '修过以后又出现了' : old.note, ignoreUntil: undefined } : {}) })
-    return { issue, isNew: false, reopened }
+    const issue = save({ ...old, count: old.count + a.count, last: now, severity: sev, sample: a.sample || old.sample, ...ch })
+    return { issue, isNew: false, reopened: ch.status === 'new' }
   }
   const issue = save({ id: uid('is'), title: a.title.slice(0, 120), key: a.key, severity: a.severity, status: 'new', count: a.count, first: now, last: now, server: a.server, workspace: a.workspace, log: a.log, sample: a.sample.slice(0, 4000), reporter: 'logwatch' })
   audit({ via: '日志扫描', action: 'issue.new', target: issue.title, level: '读', result: '成功', how: SEV_ZH[issue.severity] })
@@ -85,24 +103,32 @@ function fixerOf(i: Issue, want?: string): Employee | undefined {
 }
 
 /** 主人（卡片 / 问题清单页）或员工改状态：fix = 交给员工去修 */
-export function act(id: string, action: string, o: { by: string; fixer?: string; note?: string } = { by: '主人' }): Issue {
+/** 交给员工时发过去的一段：标题、在哪、说明、样例、主人补的话 */
+function brief(i: Issue, n?: number): string {
+  return [
+    `${n ? `${n}. ` : ''}【${KIND_ZH[i.kind ?? 'prod']} · ${SEV_ZH[i.severity]}】${i.title}（待处理 ${i.id}）`,
+    (i.kind ?? 'prod') === 'prod' && `在哪：${place(i)}；出现 ${i.count} 次，最近一次 ${new Date(i.last).toLocaleString('zh-CN')}`,
+    i.detail && i.detail.slice(0, 3000),
+    i.cause && `可能原因：${i.cause}`,
+    i.sample && `样例：\n\`\`\`\n${i.sample.slice(0, 2000)}\n\`\`\``,
+  ].filter(Boolean).join('\n')
+}
+const TAIL = '先查清楚再改；做完用 issue_update 把它标成 fixed，note 写一句做了什么；不打算改的写清楚原因问我；没把握的用 ask_owner 问我。'
+
+export function act(id: string, action: string, o: { by: string; fixer?: string; note?: string; days?: number; quiet?: boolean } = { by: '主人' }): Issue {
   const i = get<Issue>('issues', id)
   if (!i) throw new Error('没有这个问题')
   let next: Issue = { ...i, ...(o.note ? { note: o.note.slice(0, 500) } : {}) }
   if (action === 'fix') {
     const f = fixerOf(i, o.fixer)
     if (!f) throw new Error(i.reporter === 'web' ? '这是网页自己报的错：在下面「谁来修」里挑一个员工（一般是做网页的那个）' : '没有员工能修：先建一个用这个项目的员工，或者在「谁来修」里挑一个')
-    next = { ...next, status: 'fixing', fixer: f.id }
-    runner.send(f.id, [
-      `修这个线上问题（问题清单 ${i.id}）：${i.title}`,
-      `在哪：${place(i)}；出现 ${i.count} 次，最近一次 ${new Date(i.last).toLocaleString('zh-CN')}`,
-      i.cause && `可能原因：${i.cause}`,
-      i.sample && `日志样例：\n\`\`\`\n${i.sample.slice(0, 2000)}\n\`\`\``,
-      '先查清原因再改；修好后用 issue_update 把它标成 fixed 并写上原因，没把握的用 ask_owner 问我。',
-    ].filter(Boolean).join('\n\n'))
+    next = { ...next, status: 'fixing', fixer: f.id, ignoreUntil: undefined }
+    if (!o.quiet) runner.send(f.id, [`处理这一条待处理：`, brief(i), o.note && `主人说：${o.note}`, TAIL].filter(Boolean).join('\n\n'))
   } else if (action === 'known') next = { ...next, status: 'known' }
   else if (action === 'ignore') next = { ...next, status: 'ignored', ignoreUntil: Date.now() + 7 * 86400_000 }
-  else if (action === 'fixed') next = { ...next, status: 'fixed' }
+  else if (action === 'drop') next = { ...next, status: 'ignored', ignoreUntil: undefined } // 不用修：同样的问题以后不再回来
+  else if (action === 'later') next = { ...next, status: 'later', ignoreUntil: Date.now() + Math.max(1, Math.min(Number(o.days) || 7, 365)) * 86400_000 }
+  else if (action === 'fixed') next = { ...next, status: 'fixed', ignoreUntil: undefined }
   else if (action === 'reopen') next = { ...next, status: 'new', ignoreUntil: undefined }
   else throw new Error('不认识的操作')
   audit({ via: o.by, action: `issue.${action}`, target: i.title, level: '写', result: '成功', how: o.by === '主人' ? '本人' : '员工' })
@@ -112,7 +138,25 @@ export function act(id: string, action: string, o: { by: string; fixer?: string;
   if (action !== 'reopen') notifySafe({ type: 'issue.new', key: `issue:${i.id}`, title: i.title, silent: true })
   return save(next)
 }
-const ACT_ZH: Record<string, string> = { fix: '交给员工去修了', known: '标成已知', ignore: '忽略 7 天', fixed: '标成已修好' }
+const ACT_ZH: Record<string, string> = { fix: '交给员工去修了', known: '标成已知', ignore: '忽略 7 天', drop: '标成不用修', later: '放到以后再说', fixed: '标成已修好' }
+
+/** 一次处理好几条：交给员工的按员工合成一条消息（不然一条一条发过去，员工一轮只看得到第一条） */
+export function batch(ids: string[], action: string, o: { by: string; fixer?: string; note?: string; days?: number }): { done: number; sent: string[] } {
+  const items = ids.map((id) => get<Issue>('issues', id)).filter((x): x is Issue => !!x)
+  if (!items.length) throw new Error('没选中要处理的')
+  if (action !== 'fix') { for (const i of items) act(i.id, action, o); return { done: items.length, sent: [] } }
+  const by = new Map<string, Issue[]>()
+  for (const i of items) {
+    const f = fixerOf(i, o.fixer)
+    if (!f) throw new Error(`「${i.title}」没有员工能修：先在「交给谁」里挑一个`)
+    by.set(f.id, [...(by.get(f.id) ?? []), i])
+  }
+  for (const [fid, list] of by) {
+    for (const i of list) act(i.id, 'fix', { ...o, fixer: fid, quiet: true })
+    runner.send(fid, [`处理这 ${list.length} 条待处理（一条一条来，每做完一条就标一条）：`, ...list.map((i, k) => brief(i, k + 1)), o.note && `主人说：${o.note}`, TAIL].filter(Boolean).join('\n\n'))
+  }
+  return { done: items.length, sent: [...by.keys()].map((id) => get<Employee>('employees', id)?.name ?? id) }
+}
 function closeCards(issueId: string, result: string) {
   const rows = db.prepare(`SELECT id, data FROM messages WHERE data LIKE ? AND data LIKE '%"state":"open"%'`).all(`%"issueId":"${issueId}"%`) as { id: string; data: string }[]
   for (const r of rows) {
@@ -130,4 +174,4 @@ export function update(emp: Employee, a: { id?: string; status?: string; cause?:
   return a.note ? save({ ...get<Issue>('issues', i.id)!, note: String(a.note).slice(0, 500) }) : get<Issue>('issues', i.id)!
 }
 
-export const summary = (i: Issue) => ({ id: i.id, title: i.title, status: i.status, severity: i.severity, count: i.count, where: place(i), last: new Date(i.last).toLocaleString('zh-CN'), cause: i.cause })
+export const summary = (i: Issue) => ({ id: i.id, kind: i.kind ?? 'prod', title: i.title, status: i.status, severity: i.severity, count: i.count, where: place(i), last: new Date(i.last).toLocaleString('zh-CN'), detail: i.detail?.slice(0, 300), cause: i.cause, note: i.note, ...(i.status === 'later' && i.ignoreUntil ? { until: new Date(i.ignoreUntil).toLocaleString('zh-CN') } : {}) })

@@ -14,6 +14,7 @@ export interface MenuDef {
 }
 
 export const MENU_REGISTRY: Record<string, MenuDef> = {
+  待处理: { plugin: 'core', desc: '这个项目员工记下来、等你处理的事', route: ({ workspace }) => ({ page: 'todos', params: { ws: workspace } }) },
   问题清单: { plugin: 'core', desc: '这个员工负责的项目的问题', route: ({ employeeId }) => ({ page: 'issues', params: { project: employeeId.startsWith('shop') ? 'shop' : undefined } }) },
   日志扫描: { plugin: 'server', desc: '日志扫描触发器', route: () => ({ page: 'triggers' }) },
   查生产库: { plugin: 'data', desc: '查询台（只读账号）', route: () => (LIVE ? { page: 'data' } : { page: 'query', params: { source: 'shop-prod' } }) },

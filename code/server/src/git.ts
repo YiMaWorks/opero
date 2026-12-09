@@ -226,7 +226,7 @@ export async function switchBranch(w: Workspace, branch: string): Promise<string
   const notes: string[] = []
   const st = await git(['status', '--porcelain'], o)
   if (st.out.trim()) {
-    const r = await git(['-c', 'user.name=Opero', '-c', 'user.email=opero@opero.local', 'stash', 'push', '-u', '-m', `opero：切到 ${branch} 前没提交的改动`], o)
+    const r = await git(['-c', `user.name=${w.author?.name ?? 'Opero'}`, '-c', `user.email=${w.author?.email ?? 'opero@opero.local'}`, 'stash', 'push', '-u', '-m', `opero：切到 ${branch} 前没提交的改动`], o)
     if (r.code !== 0) throw new Error(`没提交的改动存不下来：${r.out.slice(-200)}`)
     notes.push('没提交的改动先存进了 stash（git stash list 能找回）')
   }

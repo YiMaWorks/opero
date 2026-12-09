@@ -8,7 +8,7 @@ import { cfg } from './config.ts'
 import { all, db, del, get, kvGet, kvSet, put, uid } from './db.ts'
 import { emit } from './bus.ts'
 import { addMsg, audit, empSays, listAudit, patchSession, sessionFor, system, syncWaiting } from './chat.ts'
-import { CATASTROPHIC, DANGER, execOn, isReadOnly } from './ssh.ts'
+import { CATASTROPHIC, DANGER, execOn, isReadOnly, writeWhy } from './ssh.ts'
 import { isReadSql, resultText, runQuery } from './dbconn.ts'
 import { git, syncWorkspace } from './git.ts'
 import * as runner from './runner.ts'
@@ -53,7 +53,7 @@ const str = (description: string) => ({ type: 'string', description })
 export const TOOLS = [
   { name: 'approve', description: 'Permission check used by Claude Code before running a tool (internal).', inputSchema: S({ tool_name: { type: 'string' }, input: { type: 'object' } }) },
   { name: 'list_servers', description: 'List the servers the owner connected to Opero (name, environment, OS, online, CPU/memory/disk, registered logs). No credentials.', inputSchema: S({}) },
-  { name: 'server_exec', description: 'Run a shell command on one of the owner\'s servers through Opero (Opero holds the SSH credentials; you only get the output). Read-only commands run right away; anything that changes the server may need the owner to approve a card first. Always say why.', inputSchema: S({ server: str('server name or id from list_servers'), command: str('shell command'), reason: str('one line: why you need this') }, ['server', 'command', 'reason']) },
+  { name: 'server_exec', description: 'Run a shell command on one of the owner\'s servers through Opero (Opero holds the SSH credentials; you only get the output). Read-only commands run right away, production included — combine them freely (cd, ;, &&, |, for loops, 2>/dev/null, $(…), docker exec <container> <read-only command>) as long as every part only reads. Anything that writes (redirect to a file, rm, restart…) may need the owner to approve a card first, so keep looking and changing in separate calls. Always say why.', inputSchema: S({ server: str('server name or id from list_servers'), command: str('shell command'), reason: str('one line: why you need this') }, ['server', 'command', 'reason']) },
   { name: 'list_databases', description: 'List the databases the owner connected (name, kind, environment, writable, tables). A connection without db is a whole server/instance: "dbs" lists the databases you can pick with db_query\'s db.', inputSchema: S({}) },
   { name: 'db_query', description: 'Run SQL on one of the owner\'s databases through Opero. SELECT/SHOW/EXPLAIN run in a read-only transaction (15 s timeout, 200 rows max, sensitive columns masked). Writes only on databases marked writable and always need the owner to approve.', inputSchema: S({ database: str('connection name or id from list_databases (or a database name inside one)'), db: str('whole-instance connections: which database to run in (one of its dbs); MySQL can also use db.table in the SQL'), sql: str('one SQL statement'), reason: str('one line: why') }, ['database', 'sql', 'reason']) },
   { name: 'switch_branch', description: 'Switch your project (workspace) to another Git branch. Every employee of this project shares the same checkout, so they all switch with you; uncommitted changes are stashed first. Use when the owner asks to work on another branch.', inputSchema: S({ branch: str('branch name (existing local or remote branch, or a new one)') }, ['branch']) },
@@ -73,9 +73,9 @@ export const TOOLS = [
   { name: 'my_permissions', description: 'See every permission in Opero and whether you have it: all credentials (name, group, kind, environment, scope — never values) marked granted / not-granted / owner-only, the domains whose DNS you may change, and your review mode. Knowing is not having: to use one you do not have, call request_permission.', inputSchema: S({}) },
   { name: 'request_permission', description: 'Ask the owner for a permission you do not have yet (see my_permissions): kind credential (an existing credential, by name) or domain (change that domain\'s DNS). Posts a card the owner approves with one tap; it never expires. Does NOT wait: keep doing work that does not need it; when the owner decides, Opero tells you in the chat. For a brand-new credential that does not exist yet use request_credential.', inputSchema: S({ kind: { type: 'string', enum: ['credential', 'domain'] }, name: str('credential name or domain'), why: str('what you need it for (shown to the owner)') }, ['kind', 'name', 'why']) },
   { name: 'list_credentials', description: 'List the credentials the owner allowed employees to use (names only, never values). Put {{secret:<name>}} in a server_exec command or file_write content and Opero fills in the value; output is masked.', inputSchema: S({}) },
-  { name: 'issue_list', description: 'List the issue list (production problems found in logs): id, title, status new/fixing/fixed/known/ignored, severity, count, where.', inputSchema: S({ status: { type: 'string', enum: ['new', 'fixing', 'fixed', 'known', 'ignored'] } }) },
-  { name: 'issue_report', description: 'Record a production problem you found (e.g. with log_scan) in the issue list. Same key = same problem: the count goes up instead of a new entry. A new high-severity problem is shown to the owner as a card (fix / known / ignore). Report each distinct problem once per scan.', inputSchema: S({ title: str('short title, e.g. "支付回调签名失败"'), key: str('stable identity: exception type + failing class/line'), severity: { type: 'string', enum: ['high', 'mid', 'low'] }, server: str('server name or id'), workspace: str('workspace (project) name or id, if known'), sample: str('a short log sample / stack trace'), cause: str('likely cause, if you know'), count: { type: 'integer', description: 'occurrences seen in this scan' } }, ['title', 'key', 'severity']) },
-  { name: 'issue_update', description: 'Update an issue: mark fixed after you fixed and verified it, add the cause, or reopen.', inputSchema: S({ id: str('issue id'), status: { type: 'string', enum: ['fixed', 'known', 'new'] }, cause: str('root cause'), note: str('short note') }, ['id']) },
+  { name: 'issue_list', description: 'The project\'s to-do list ("待处理"): things employees recorded for the owner to handle — production problems from logs, code bugs, improvement ideas, decisions for the owner, unfinished work. Default: your project, still open (new / fixing / later). id, kind, title, status, severity, detail.', inputSchema: S({ workspace: str('project name or id (default: yours; "all" = every project)'), status: { type: 'string', enum: ['new', 'fixing', 'fixed', 'known', 'ignored', 'later', 'open', 'all'] }, kind: { type: 'string', enum: ['prod', 'bug', 'idea', 'decide', 'todo'] } }) },
+  { name: 'issue_report', description: 'Add to the project\'s to-do list ("待处理") for the owner to handle later. Record anything you found but are not doing this round — code bugs from a review or scan, improvement ideas, things the owner must decide, the rest of unfinished work — instead of only mentioning it in chat (chat gets missed). Use items to add many at once. Same key in the same project = same entry (count goes up, nothing duplicated); an entry the owner marked "not needed" stays closed. Production problems from logs: kind prod (default) with a stable key (exception + failing class/line); a new high-severity one is shown to the owner as a card.', inputSchema: S({ title: str('short title, e.g. "支付回调签名失败"'), kind: { type: 'string', enum: ['prod', 'bug', 'idea', 'decide', 'todo'], description: 'prod production problem (default) / bug code problem / idea improvement / decide owner must decide / todo unfinished work' }, detail: str('where, how to reproduce, suggested change, options for a decision (Markdown)'), key: str('stable identity (default = title)'), severity: { type: 'string', enum: ['high', 'mid', 'low'] }, server: str('server name or id'), workspace: str('project name or id (default: yours)'), sample: str('a short log sample / stack trace'), cause: str('likely cause, if you know'), count: { type: 'integer', description: 'occurrences seen in this scan' }, items: { type: 'array', description: 'add several at once: each { title, kind?, detail?, key?, severity? } (workspace / server from the top level)', items: { type: 'object', properties: { title: { type: 'string' }, kind: { type: 'string' }, detail: { type: 'string' }, key: { type: 'string' }, severity: { type: 'string' } }, required: ['title'] } } }) },
+  { name: 'issue_update', description: 'Update a to-do entry: status fixed when you handled it (note = one line on what you did), known, or new to reopen; add the cause.', inputSchema: S({ id: str('entry id'), status: { type: 'string', enum: ['fixed', 'known', 'new'] }, cause: str('root cause'), note: str('short note: what you did / why not') }, ['id']) },
   { name: 'emp_create', description: 'Create a new AI employee (only if your profile allows managing employees). The owner approves a card first. Machines, databases and credentials are never granted here — the owner does that.', inputSchema: S({ name: str('a person\'s name, e.g. 思琪 / Emma (the job goes in role)'), role: str('short position tag shown after the name, e.g. 安卓开发 / 运维 / 日志值班'), title: str('one-line description of the job'), prompt: str('full role / rules prompt'), persona: str('personality / speaking style (optional)'), executor: { type: 'string', enum: ['Claude Code', 'Codex', 'Qwen Code', 'CodeBuddy Code', 'Kimi Code', 'Qoder CLI', 'MiniMax Code'] }, workspace: str('workspace name or id it works in (optional)'), host: str('server name or id to run on (optional, default: Opero itself)') }, ['name', 'title', 'prompt']) },
   { name: 'emp_update', description: 'Change another employee\'s title / role prompt / persona / workspace (only if your profile allows managing employees). The owner approves a card first. Its memory repo role section is rewritten on its next run.', inputSchema: S({ employee: str('employee id or name'), title: str('new one-line role'), prompt: str('new role prompt'), persona: str('new personality'), workspace: str('workspace name or id, or empty for its own folder') }, ['employee']) },
   { name: 'pr_create', description: 'Open a pull / merge request from the branch you work on into the workspace main branch (GitHub, GitLab, Gitee, Codeup). Opero pushes your branch first. Commit your work before calling.', inputSchema: S({ title: str('PR title'), body: str('what changed, how to test'), workspace: str('workspace (default: yours)'), target: str('target branch (default: the workspace branch)') }, ['title']) },
@@ -98,7 +98,8 @@ export const TOOLS = [
   { name: 'budget_set', description: 'Monthly budget (USD) of an employee; 0 = no own limit. (Projects have no budget.) Raising or removing a budget needs the owner in person; lowering follows your review mode.', inputSchema: S({ employee: str('employee name / role / id'), usd: { type: 'number' } }, ['usd']) },
   { name: 'settings_get', description: 'Read the system settings (run summary, production protection, theme, language, reminder level, global budget, quick phrases, the owner\'s habits).', inputSchema: S({}) },
   { name: 'settings_set', description: 'Change system settings. Turning production protection off, raising / removing the global budget, turning off budget stop, or changing the owner\'s habits (the rules all employees follow) needs the owner in person.', inputSchema: S({ runSummary: { type: 'boolean' }, prodProtect: { type: 'boolean' }, theme: { type: 'string', enum: ['system', 'light', 'dark'] }, lang: str('auto / zh-CN / zh-TW / en / ja / de / fr / ar'), notify: { type: 'string', enum: ['decide', 'all', 'none'] }, budget: { type: 'number' }, budgetStop: { type: 'boolean' }, phrases: { type: 'array', items: { type: 'string' } }, habits: str('the owner\'s habits, one per line') }) },
-  { name: 'workspace_update', description: 'Change a project\'s settings: rename, preview URL. (Projects always auto commit & push after each round — that is the standard, not a setting. Builds: build_set; release targets: release_target_set.)', inputSchema: S({ workspace: str('project (default: yours)'), name: str('new name'), preview: str('preview URL') }) },
+  { name: 'workspace_update', description: 'Change a project\'s settings: rename, preview URL, group, commit author. (Projects always auto commit & push after each round — that is the standard, not a setting. Builds: build_set; release targets: release_target_set. Several projects into one group / rename a group: project_group.)', inputSchema: S({ workspace: str('project (default: yours)'), name: str('new name'), preview: str('preview URL'), group: str('group name to file this project under ("" = no group)'), author: str('commit author for this project, "Name <email>": Opero\'s automatic commits use it and it is written into the repo\'s local git config, so your own commits use it too; "" = back to the employee\'s name') }) },
+  { name: 'project_group', description: 'Group projects so a long project list stays tidy (a group is just a name on each project; it appears when a project uses it and disappears when empty). action list: groups and ungrouped projects, plus an auto-group suggestion by repo owner. set: put projects (ids or names) into group ("" = take them out). rename: rename group from → to (to "" = dissolve; an existing name = merge). auto: group the ungrouped projects by repo owner (company / org in the repo path; 2+ projects per owner). The owner just tells you "put a, b, c into X" — do it, do not send them to a page.', inputSchema: S({ action: { type: 'string', enum: ['list', 'set', 'rename', 'auto'] }, projects: { type: 'array', items: { type: 'string' }, description: 'set: project ids or names' }, group: str('set: group name ("" = no group)'), from: str('rename: current group name'), to: str('rename: new name ("" = dissolve)') }, ['action']) },
   { name: 'ai_status', description: 'Subscription accounts include remaining usage (5-hour window and week, % left and reset time). AI executors: which are installed (Claude Code, Codex, Qwen Code, CodeBuddy Code, Kimi Code, Qoder CLI, MiniMax Code) and which accounts exist (names only), default, usage limits. Adding accounts / logging in is the owner\'s job.', inputSchema: S({}) },
   { name: 'ai_install', description: 'Install an AI executor (as the AI user, via the official script / npm) on Opero\'s machine or an Agent server.', inputSchema: S({ executor: { type: 'string', enum: ['Claude Code', 'Codex', 'Qwen Code', 'CodeBuddy Code', 'Kimi Code', 'Qoder CLI', 'MiniMax Code'] }, server: str('server name (default: Opero itself)') }, ['executor']) },
   { name: 'egress_manage', description: 'Network egress rules: when Opero itself cannot reach an address (mailbox IMAP/SMTP, notification channels like Telegram/Slack, AI keys, image generation, DNS, pipelines, code hosting APIs…), route connections to that domain (and its subdomains) through another server\'s Agent that can. action=list: rules + recent connection failures (start here when something "can\'t connect"); test: try host[:port] directly and via a server; set: add/change a rule (tests first, saves only if it connects through that server; force=true saves anyway); delete. via = server name/id with an Agent, or "direct" for an exception. lan=true (allow private/intranet addresses) needs the owner in person.', inputSchema: S({ action: { type: 'string', enum: ['list', 'test', 'set', 'delete'] }, host: str('domain, IP, URL or email address, optionally with :port (e.g. imap.gmail.com:993)'), via: str('server name or id (must have an Agent), or "direct"'), port: { type: 'integer', description: 'port to test with (default from host, else 443)' }, lan: { type: 'boolean' }, note: str('what it is for (optional)'), force: { type: 'boolean' } }, ['action']) },
@@ -112,16 +113,16 @@ export const TOOLS = [
   { name: 'inbox_get', description: 'Read one inbox item in full (email body is fetched from the mailbox).', inputSchema: S({ id: str('inbox item id') }, ['id']) },
   { name: 'inbox_draft', description: 'Save a reply draft for an inbox item (in the sender\'s language, plus the Chinese meaning). The owner copies and sends it — you can never send.', inputSchema: S({ id: str('inbox item id'), text: str('the draft') }, ['id', 'text']) },
   { name: 'release_list', description: 'List the release targets of the workspaces (name, servers, whether build/sign/health check is set, your release permission auto/ask/off) and their latest releases.', inputSchema: S({ workspace: str('workspace name or id (optional)') }) },
-  { name: 'release_publish', description: 'Release a workspace to one of its targets: Opero takes the latest commit on the remote branch, builds / signs if configured, deploys, health-checks, and rolls back automatically on failure. Push your code first. Permission per target: auto = goes right away, ask = the owner approves a card, off = refused. Returns right away; progress shows as a card. If an auto release fails you get the reason back to fix it.', inputSchema: S({ workspace: str('workspace name or id (default: yours)'), target: str('release target name'), note: str('what is in this release'), reason: str('one line: why now') }, ['target', 'reason']) },
+  { name: 'release_publish', description: 'Release a workspace to one of its targets: Say which branch (required): Opero takes its latest remote commit, builds / signs if configured, — or use from to ship the exact package another target (e.g. uat) already released, without rebuilding (what production should get after testing); deploys, health-checks, and rolls back automatically on failure. Push your code first. Permission per target: auto = goes right away, ask = the owner approves a card, off = refused. Inside a freeze window the owner must approve in person. Returns right away; progress shows as a card. If an auto release fails you get the reason back to fix it.', inputSchema: S({ workspace: str('workspace name or id (default: yours)'), target: str('release target name'), note: str('what is in this release'), reason: str('one line: why now'), branch: str('branch to build from (required unless from). Targets may limit branches; release_list shows them'), from: str('ship the package of an earlier successful release instead of building: a release id, or a target name = that target\'s current online version') }, ['target', 'reason']) },
   { name: 'build_info', description: 'Show how a project is built. A project can have several build components (e.g. web, Android, backend), each with its own template, command, where it builds and pipeline; release targets pick which component they ship. Per component: template (node/go/android/spring/custom), where it builds (auto = local server if it has enough resources, else the pipeline; local; pipeline), pipeline tool (Codeup Yunxiao Flow / GitHub Actions) and whether the pipeline exists, the build script contract (put release files in out/; Opero adds SHA256SUMS/VERSION/COMMIT; a deploy.sh inside the package installs it with OPERO_DIR = deploy dir), the last test build and the generated build script. Read this before changing anything.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (default: all components)') }) },
-  { name: 'build_set', description: 'Add or change a build component of a project (a project can have several: web, Android, backend…). component = the one to change; a new name adds a new component; remove: true deletes it (not while a release target ships it). Only pass what you want to change. where: auto (default, recommended) / local / pipeline. kind: node / go / android / spring / custom (custom needs cmd: a command run at the repo root that puts the release files into out/, e.g. "bash deploy/build.sh"). Then call build_generate to (re)create the pipeline and build_try to test.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)'), name: str('rename the component (optional)'), remove: { type: 'boolean', description: 'delete this component' }, kind: { type: 'string', enum: ['node', 'go', 'android', 'spring', 'custom'] }, where: { type: 'string', enum: ['auto', 'local', 'pipeline'] }, cmd: str('custom: build command'), subdir: str('code subdir (optional)'), versionFile: str('file with the version (optional)'), service: str('node/go: systemd service to restart after deploy (optional)'), provider: { type: 'string', enum: ['yunxiao', 'github', 'gitlab', 'jenkins', 'local'], description: 'pipeline tool (local = no pipeline). yunxiao needs a Codeup credential with pipeline permission, jenkins a Jenkins credential' }, credential: str('yunxiao / jenkins: credential name to use (setup_info lists them)'), job: str('jenkins: job name (default opero-<project>-<component>)') }) },
+  { name: 'build_set', description: 'Add or change a build component of a project (a project can have several: web, Android, backend…). component = the one to change; a new name adds a new component; remove: true deletes it (not while a release target ships it). Only pass what you want to change. where: auto (default, recommended) / local / pipeline. kind: node / go / android / spring / custom (custom needs cmd: a command run at the repo root that puts the release files into out/, e.g. "bash deploy/build.sh"). Then call build_generate to (re)create the pipeline and build_try to test.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)'), name: str('rename the component (optional)'), remove: { type: 'boolean', description: 'delete this component' }, kind: { type: 'string', enum: ['node', 'go', 'android', 'spring', 'custom'] }, where: { type: 'string', enum: ['auto', 'local', 'pipeline'] }, cmd: str('custom: build command'), subdir: str('code subdir (optional)'), versionFile: str('file with the version (optional)'), service: str('node/go: systemd service to restart after deploy (optional)'), provider: { type: 'string', enum: ['yunxiao', 'github', 'gitlab', 'jenkins', 'local'], description: 'pipeline tool (local = no pipeline). yunxiao needs a Codeup credential with pipeline permission, jenkins a Jenkins credential' }, credential: str('yunxiao / jenkins: credential name to use (setup_info lists them)'), job: str('jenkins: job name (default opero-<project>-<component>)') , connection: str('Yunxiao only: which Codeup service connection the pipeline uses (id or name; "" = auto: the token owner\'s first, then each in turn). Set it when build_generate says the service connection is not usable')}) },
   { name: 'build_generate', description: 'Create or update the pipeline of a build component on its pipeline tool (Codeup Yunxiao Flow: created with the owner\'s Codeup token; GitHub Actions: commits .github/workflows/opero-build-<component>.yml; GitLab: one job per component in .opero/gitlab-ci.yml; Jenkins: job opero-<project>-<component>). Safe to run again after changing settings. Push your build script changes first.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)') }) },
   { name: 'build_try', description: 'Test-build a build component from the latest pushed commit (build only, nothing is deployed). Decides local vs pipeline like a real release. Different components can build at the same time. Returns right away; poll build_status. Fix the build script / settings from the log until it passes.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)') }) },
   { name: 'build_status', description: 'Show the current / last test build of a build component: status, where it ran, output files, and the log.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)') }) },
   { name: 'setup_info', description: 'Everything you need to set up building and releasing a project yourself: repo platform and token, which credentials the owner has (names only, and whether you may use them), existing pipelines on Yunxiao / Jenkins (read them with pipeline_read and reuse their build steps), Opero build settings, release targets, servers with their environment and registered deploy dirs, and what is still missing. Call this first when asked to set up build / release / deploy.', inputSchema: S({ workspace: str('project name or id (default: your project)') }) },
   { name: 'pipeline_read', description: 'Read an existing pipeline the owner already has (Yunxiao pipeline YAML or Jenkins job config.xml) so you can reuse its build / deploy steps in Opero (build_set cmd, release_target_set command). Ids come from setup_info.', inputSchema: S({ tool: { type: 'string', enum: ['yunxiao', 'jenkins'] }, id: str('Yunxiao pipeline id or Jenkins job name'), workspace: str('project (default: yours)') }, ['tool', 'id']) },
   { name: 'project_config', description: 'The project\'s configuration per release target (environment): plain values (APP_ID, callback URL…) and secrets (Token, EncodingAESKey, API keys…) kept in the vault — you never see secret values. On every release Opero writes them into the deploy dir (default .env: only the block between "# >>> Opero" and "# <<< Opero" is Opero\'s, other lines are kept; or a JSON file), owned like the deploy dir, mode 600. Use this instead of writing .env with file_write. actions: show (all targets, or target=…); set (target, key, value) a plain value; secret (target, key, credential = name, part = one item of a multi-part credential like 微信支付.apiV3Key); gen (target, key, length — a random letters+digits secret, e.g. EncodingAESKey 43, Token 32; the owner can view it in Opero to paste into another platform); unset (target, key); file (target, path relative to the deploy dir, format env / json); apply (target) = write it to the servers now and restart the service without a new release. Production targets need the owner to confirm.', inputSchema: S({ workspace: str('project (default: yours)'), action: { type: 'string', enum: ['show', 'set', 'secret', 'gen', 'unset', 'file', 'apply'] }, target: str('release target name (测试 / 生产 …)'), key: str('config key, e.g. WX_TOKEN'), value: str('set: the plain value'), credential: str('secret: credential name'), part: str('secret: which item of a multi-part credential'), length: { type: 'integer', description: 'gen: length (16–128, default 32)' }, path: str('file: path relative to the deploy dir (default .env)'), format: { type: 'string', enum: ['env', 'json'] }, why: str('one line: why (shown to the owner)') }, ['action']) },
-  { name: 'release_target_set', description: 'Create or update a release target (environment) of your project: which build component it ships (build; required when the project has more than one; "none" = no build, just run the deploy command), which servers, deploy dir (registered as deployable on those servers automatically), the deploy script inside the package (default deploy.sh) or a deploy command, health-check URL, versions to keep. Targets on production (protected) servers always ask the owner before each release. Changing a target the owner set to "ask" into permission auto shows the owner a card to approve in person — just call it, never tell the owner to change it in the web page. Then build_try and release_publish.', inputSchema: S({ workspace: str('project (default: yours)'), name: str('target name, e.g. 测试 / 生产'), env: str('which environment this is: 生产 / 预发 / 测试 / 开发 (optional; default = the servers\' environment tag). Marking it 生产 makes every release ask the owner'), build: str('build component name or id to ship, or "none"'), servers: { type: 'array', items: { type: 'string' }, description: 'server names or ids (list_servers)' }, dir: str('absolute deploy dir on the servers'), script: str('deploy script inside the package (default deploy.sh)'), command: str('or: command run in the deploy dir when the package has no script / nothing is built'), health: str('http(s) URL that should answer after deploy'), keep: { type: 'integer', description: 'packages kept per server for rollback (default 5)' }, package: str('instead of servers: store the built (and signed) package into the project\'s package slot, as "platform:channel", e.g. "android:test" / "ios:prod" (platform android / ios / mac / windows / linux, channel test / prod). Use this for apps: no servers, dir or deploy script needed; "none" turns it back into a server target'), permission: { type: 'string', enum: ['auto', 'ask'], description: 'auto = you may release directly (non-production only); ask = owner approves each release' }, sign: str('Android packages must be signed to install: name of an Android signing certificate you may use (build_info lists them), or "none"') }, ['name']) },
+  { name: 'release_target_set', description: 'Create or update a release target (environment) of your project: which build component it ships (build; required when the project has more than one; "none" = no build, just run the deploy command), which servers, deploy dir (registered as deployable on those servers automatically), the deploy script inside the package (default deploy.sh) or a deploy command, health-check URL, versions to keep. Targets on production (protected) servers always ask the owner before each release. Branch limits, promoteFrom and freeze windows guard releases; loosening any of them (or changing a target the owner set to "ask" into permission auto) shows the owner a card to approve in person — just call it, never tell the owner to change it in the web page. Then build_try and release_publish.', inputSchema: S({ workspace: str('project (default: yours)'), name: str('target name, e.g. 测试 / 生产'), env: str('which environment this is: 生产 / 预发 / 测试 / 开发 (optional; default = the servers\' environment tag). Marking it 生产 makes every release ask the owner'), build: str('build component name or id to ship, or "none"'), servers: { type: 'array', items: { type: 'string' }, description: 'server names or ids (list_servers)' }, dir: str('absolute deploy dir on the servers'), script: str('deploy script inside the package (default deploy.sh)'), command: str('or: command run in the deploy dir when the package has no script / nothing is built'), health: str('http(s) URL that should answer after deploy'), keep: { type: 'integer', description: 'packages kept per server for rollback (default 5)' }, package: str('instead of servers: store the built (and signed) package into the project\'s package slot, as "platform:channel", e.g. "android:test" / "ios:prod" (platform android / ios / mac / windows / linux, channel test / prod). Use this for apps: no servers, dir or deploy script needed; "none" turns it back into a server target'), permission: { type: 'string', enum: ['auto', 'ask'], description: 'auto = you may release directly (non-production only); ask = owner approves each release' }, sign: str('Android packages must be signed to install: name of an Android signing certificate you may use (build_info lists them), or "none"') , branches: { type: 'array', items: { type: 'string' }, description: 'which branches may be released here (* wildcard, e.g. ["main"] or ["release_*"]); [] = default: production targets only the project branch, others any branch' }, promoteFrom: str('only ship packages that another target (e.g. uat) released successfully — no fresh build from a branch; target name, or "none"'), freeze: { type: 'array', items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' }, note: { type: 'string' } }, required: ['from', 'to'] }, description: 'freeze windows: no releases in these periods (times with offset, e.g. 2026-12-12T09:00+08:00); the full list replaces the old one, [] = none. Employees releasing inside one need the owner in person; rollbacks are not blocked' }}, ['name']) },
   { name: 'cred_create', description: 'Create a NEW credential yourself instead of asking the owner — Opero generates the password / value, stores it in the vault and grants it to you; you never see it (use {{secret:<name>}} in server_exec / file_write, e.g. to write a .env). action db: with an admin database credential you can use (MySQL / MariaDB / PostgreSQL), create a database (if missing) and a dedicated account that can only touch it (access rw = full on that database, ro = read only); it is also added to the owner\'s databases. On a production instance the owner confirms a card first. action secret: a random secret (JWT_SECRET, SESSION_SECRET, signing salt…), name it like "<project> · JWT_SECRET". action ssh: an SSH key pair for one server to log in to another (deploy box → app server, backup pulls): the public key goes into authorized_keys of user on server (default: the server\'s login user), the private key is stored as an SSH credential (write it on the other box with file_write {{secret:<name>}}, mode 600). action deploy_key: a deploy key on a project\'s repository via its repo token (GitHub / GitLab / Gitee / Gitea), read-only unless write=true — for a server to git clone / pull over SSH without anyone\'s personal token. action android_keystore: a new Android signing keystore (alias, cn) — only for a NEW app; an app already published must keep its existing key. action rotate: new password / key for a credential Opero created (the database account / authorized_keys / deploy key is changed too; signing keys cannot be rotated) — then rewrite the config that uses it. Only ask the owner (request_credential) for things Opero cannot create: AI / code-platform / cloud root keys, third-party app secrets, the first admin account of a database.', inputSchema: S({ action: { type: 'string', enum: ['db', 'secret', 'ssh', 'deploy_key', 'android_keystore', 'rotate'] }, server: str('ssh: the server to put the public key on'), write: { type: 'boolean', description: 'deploy_key: allow pushing (default read-only)' }, alias: str('android_keystore: key alias (default release)'), cn: str('android_keystore: owner name in the certificate (company / app)'), admin: str('db: the admin database credential name to create with'), db: str('db: database name'), user: str('db: account name (default: same as the database)'), access: { type: 'string', enum: ['rw', 'ro'] }, name: str('name of the new credential (db: optional; secret: required)'), length: { type: 'integer', description: 'secret: length (16–128, default 40)' }, note: str('secret: what it is for'), project: str('project name or id it is for (default: yours)'), credential: str('rotate: credential name'), why: str('one line: why (shown to the owner)') }, ['action']) },
   { name: 'request_credential', description: 'Ask the owner for a key / token / account you need and cannot get yourself (e.g. a Codeup token with pipeline permission, a Jenkins API token, a GitHub token with workflow scope, a database account). Posts a card with a button that opens the right "new credential" page with step-by-step instructions; when the owner saves it, it is granted to you and you get a message to continue. Say exactly which permissions are needed and why. Before asking, check setup_info / list_credentials: if the owner already has it but did not grant it to you, say so instead (request_permission). Database accounts and random secrets you create yourself with cred_create — never ask the owner for those.', inputSchema: S({ group: { type: 'string', enum: ['代码仓库', '数据库', '服务器', '云账号', '签名证书', '支付', '其它'] }, kind: str('type inside the group, e.g. Codeup / GitHub / GitLab / MySQL / Jenkins / 阿里云'), why: str('one or two lines: what you will do with it'), perms: str('exact permissions to tick'), fields: { type: 'array', description: 'only when Opero has no form for this kind yet (built-in: database kinds, code platforms, cloud, AI, 支付 (微信支付, 支付宝), 微信小程序, Jenkins…): the items you need, e.g. [{key:"appId",label:"AppID"},{key:"appSecret",label:"AppSecret",secret:true},{key:"privateKey",label:"私钥文件内容",secret:true,multiline:true}]. Secret items are stored encrypted in one credential; you use them as {{secret:<name>.<key>}}', items: { type: 'object', properties: { key: str('identifier'), label: str('label shown to the owner (Chinese)'), secret: { type: 'boolean' }, multiline: { type: 'boolean' }, optional: { type: 'boolean' }, hint: str('where to find it') }, required: ['key', 'label'] } } }, ['group', 'why']) },
   { name: 'schedule_list', description: 'List the scheduled / webhook tasks (triggers): id, name, when, which employee, what it is told, enabled, last run, webhook path.', inputSchema: S({}) },
@@ -189,8 +190,8 @@ async function callTool0(run: Run, name: string, args: any): Promise<ToolResult>
     case 'log_scan': return logScan(emp, args)
     case 'file_write': return fileWrite(run, emp, args)
     case 'list_credentials': return ok(JSON.stringify(all<Credential>('credentials').filter((c) => c.aiAllowed && emp.creds?.includes(c.id)).map((c) => ({ name: c.name, group: c.group, kind: c.kind, env: c.env, ...(c.meta?.appid ? { appid: c.meta.appid } : {}), ...(c.meta?.parts ? { use: c.meta.parts.split(',').map((p) => `{{secret:${c.name}.${p}}}`) } : {}) })), null, 1) + '\n（只列主人给你开了的；要别的请主人在你的档案「能用的凭证」里勾上）')
-    case 'issue_list': return ok(JSON.stringify(issues.list({ status: args.status }).slice(0, 50).map(issues.summary), null, 1))
-    case 'issue_report': try { const r = issues.report(emp, args); return ok(r.isNew ? `已记下（${r.issue.id}）${r.issue.severity === 'high' ? '，已发卡片给主人' : ''}` : `已有这个问题（${r.issue.id}），次数加到 ${r.issue.count}`) } catch (e) { return fail((e as Error).message) }
+    case 'issue_list': return issueList(emp, args)
+    case 'issue_report': return issueReport(emp, args)
     case 'issue_update': try { const i = issues.update(emp, args); return ok(`已更新：${i.title} → ${i.status}`) } catch (e) { return fail((e as Error).message) }
     case 'emp_create': return empCreate(run, emp, args)
     case 'emp_update': return empUpdate(run, emp, args)
@@ -210,6 +211,7 @@ async function callTool0(run: Run, name: string, args: any): Promise<ToolResult>
     case 'settings_get': return ok(JSON.stringify({ runSummary: true, prodProtect: true, budget: 0, budgetStop: false, ...kvGet<Record<string, unknown>>('settings', {}) }, null, 1))
     case 'settings_set': return settingsSet(run, emp, args)
     case 'workspace_update': return workspaceUpdate(run, emp, args)
+    case 'project_group': return projectGroup(run, emp, args)
     case 'ai_status': return aiStatus()
     case 'ai_install': return aiInstall(run, emp, args)
     case 'domain_manage': return domainManage(run, emp, args)
@@ -443,7 +445,8 @@ async function serverExec(run: Run, emp: Employee, a: { server?: string; command
   if (!command) return fail('命令是空的')
   const blocked = credBlock(emp, sv.credential, `服务器「${sv.name}」的账号`)
   if (blocked) return fail(blocked)
-  const ro = isReadOnly(command)
+  const roWhy = writeWhy(command) // 空 = 只读（只是看东西：哪儿都直接跑，不问主人）
+  const ro = !roWhy
   const dangerWhy = DANGER.why(command)
   const danger = !!dangerWhy
   // 这台自己设过就按它；没设过 = 像生产的标签 + 「我 → 设置」的生产保护开着
@@ -456,7 +459,7 @@ async function serverExec(run: Run, emp: Employee, a: { server?: string; command
   if (danger || (!ro && (emp.approval !== 'auto' || prod))) {
     // 先说人话：员工说的原因当标题，为什么要确认写清楚，命令收在下面
     const reason = String(a.reason ?? '').trim()
-    const whyAsk = dangerWhy ? `为什么要你确认：${dangerWhy}` : prod ? `为什么要你确认：${sv.name} 是${sv.env}环境，会改东西` : '为什么要你确认：这条命令会改东西'
+    const whyAsk = dangerWhy ? `为什么要你确认：${dangerWhy}` : `为什么要你确认：${prod ? `${sv.name} 是${sv.env}环境，` : ''}这条命令不只是看东西（${roWhy}）`
     const yes = await confirmCard(run, emp, { title: reason || `在 ${sv.name} 上跑一条命令`, detail: command, why: `${whyAsk}。拿不准就点「不行」，员工会换个办法`, note: `在 ${sv.name}（${sv.env}）上执行`, danger: danger || isProtected(sv) })
     if (!yes) return fail('主人没同意')
   }
@@ -796,13 +799,67 @@ async function settingsSet(run: Run, emp: Employee, a: Record<string, unknown>):
   const loosen = body.prodProtect === false || body.budgetStop === false || body.habits !== undefined || (body.budget !== undefined && (!Number(body.budget) || Number(body.budget) > Number(cur.budget || 0)))
   return gated(run, emp, { lvl: loosen ? 'owner' : 'write', title: '改系统设置', detail: Object.entries(body).map(([k, v]) => `${k}：${JSON.stringify(cur[k])} → ${JSON.stringify(v)}`).join('\n').slice(0, 1500) }, (v) => callApi('PUT', '/api/settings', body, v))
 }
-async function workspaceUpdate(run: Run, emp: Employee, a: { workspace?: string; name?: string; preview?: string }): Promise<ToolResult> {
+async function workspaceUpdate(run: Run, emp: Employee, a: { workspace?: string; name?: string; preview?: string; group?: string; author?: string }): Promise<ToolResult> {
   const w = findWs(String(a.workspace ?? '') || emp.workspace)
   if (!w) return fail('没有这个项目')
   if (w.id !== emp.workspace && !emp.canManage) return fail('只能改自己的项目')
-  const body = { ...(a.name ? { name: a.name } : {}), ...(a.preview !== undefined ? { preview: a.preview } : {}) }
-  if (!Object.keys(body).length) return fail('要改什么：name / preview（项目一定自动同步，不是设置；编译用 build_set，发布目标用 release_target_set）')
+  const body = { ...(a.name ? { name: a.name } : {}), ...(a.preview !== undefined ? { preview: a.preview } : {}), ...(a.group !== undefined ? { group: a.group } : {}), ...(a.author !== undefined ? { author: String(a.author).trim() || null } : {}) }
+  if (!Object.keys(body).length) return fail('要改什么：name / preview / group / author（项目一定自动同步，不是设置；编译用 build_set，发布目标用 release_target_set）')
   return gated(run, emp, { lvl: 'write', title: `改项目「${w.name}」`, detail: JSON.stringify(body) }, (v) => callApi('PUT', `/api/workspaces/${w.id}`, body, v))
+}
+/** 项目分组（wsgroups.ts）：看直接给；改的是显示用的名字，按审核方式（write）；动别的项目要能管理项目的员工 */
+async function projectGroup(run: Run, emp: Employee, a: { action?: string; projects?: string[]; group?: string; from?: string; to?: string }): Promise<ToolResult> {
+  const act = String(a.action ?? 'list')
+  if (act === 'list') { const r = await callApi('GET', '/api/workspace-groups'); return r.ok ? ok(JSON.stringify(r.data, null, 1)) : fail(r.msg) }
+  if (act === 'set') {
+    const ws = (a.projects ?? []).map((x) => findWs(String(x)))
+    const miss = (a.projects ?? []).filter((_, i) => !ws[i])
+    if (!ws.length) return fail('projects：要放哪些项目（编号或名字）')
+    if (miss.length) return fail(`没有这些项目：${miss.join('、')}（project_group list 看有哪些）`)
+    if (!emp.canManage && ws.some((w) => w!.id !== emp.workspace)) return fail('只能给自己的项目设分组；要动别的项目，让能管理项目的员工做')
+    const g = String(a.group ?? '').trim()
+    return gated(run, emp, { lvl: 'write', title: g ? `把 ${ws.map((w) => w!.name).join('、')} 放进分组「${g}」` : `把 ${ws.map((w) => w!.name).join('、')} 移出分组`, detail: '只是项目列表里怎么归类，不动代码和服务器' },
+      (v) => callApi('POST', '/api/workspace-groups/set', { projects: ws.map((w) => w!.id), group: g }, v))
+  }
+  if (!emp.canManage) return fail('改分组名 / 自动分组会动所有项目：让能管理项目的员工做')
+  if (act === 'rename') {
+    if (!a.from) return fail('from：要改哪个分组')
+    const to = String(a.to ?? '').trim()
+    return gated(run, emp, { lvl: 'write', title: to ? `分组「${a.from}」改名为「${to}」` : `解散分组「${a.from}」`, detail: to ? '组里的项目跟着换；改成已有的名字就是合并' : '组里的项目变成不分组' },
+      (v) => callApi('POST', '/api/workspace-groups/rename', { from: a.from, to }, v))
+  }
+  if (act === 'auto') {
+    const r = await callApi('GET', '/api/workspace-groups')
+    if (!r.ok) return fail(r.msg)
+    const sug = (r.data as any).suggest as { group: string; projects: { name: string }[] }[]
+    if (!sug.length) return ok('没有能自动分的：还没分组的项目里，没有同一个仓库所属有 2 个以上的')
+    return gated(run, emp, { lvl: 'write', title: '按仓库所属给项目自动分组', detail: sug.map((g) => `${g.group}：${g.projects.map((p) => p.name).join('、')}`).join('；') },
+      (v) => callApi('POST', '/api/workspace-groups/auto', {}, v))
+  }
+  return fail('action：list / set / rename / auto')
+}
+/** 待处理（issues.ts）：默认自己的项目、还开着的 */
+function issueList(emp: Employee, a: { workspace?: string; status?: string; kind?: string }): ToolResult {
+  const k = String(a.workspace ?? '').trim()
+  const w = k === 'all' ? undefined : findWs(k || emp.workspace)
+  if (k && k !== 'all' && !w) return fail('没有这个项目')
+  const st = String(a.status ?? 'open')
+  const rows = issues.list({ workspace: w?.id, kind: a.kind, status: ['open', 'all'].includes(st) ? undefined : st })
+    .filter((i) => st !== 'open' || ['new', 'fixing', 'later'].includes(i.status))
+  return ok(rows.length ? JSON.stringify(rows.slice(0, 80).map(issues.summary), null, 1) : '没有')
+}
+/** 记一条 / 好几条待处理：项目默认是自己的 */
+function issueReport(emp: Employee, a: any): ToolResult {
+  const base = { server: a.server, workspace: a.workspace || (a.server && !a.kind ? undefined : emp.workspace) }
+  const list: any[] = Array.isArray(a.items) && a.items.length ? a.items.slice(0, 100).map((x: any) => ({ ...base, ...x })) : [{ ...a, ...base }]
+  const out: string[] = []
+  for (const x of list) {
+    try {
+      const r = issues.report(emp, x)
+      out.push(r.isNew ? `记下了 ${r.issue.id}：${r.issue.title}${r.issue.severity === 'high' && (r.issue.kind ?? 'prod') === 'prod' ? '（已发卡片给主人）' : ''}` : `已经有了 ${r.issue.id}：${r.issue.title}（次数 ${r.issue.count}${r.issue.status === 'ignored' && !r.issue.ignoreUntil ? '，主人说过不用修' : ''}）`)
+    } catch (e) { out.push(`没记上「${x.title ?? ''}」：${(e as Error).message}`) }
+  }
+  return ok(`${out.join('\n')}\n主人在会话右下角「待处理」里看、处理。`)
 }
 async function aiStatus(): Promise<ToolResult> {
   const r = await callApi('GET', '/api/ai')
@@ -965,7 +1022,7 @@ async function buildTool(name: string, emp: Employee, a: any): Promise<ToolResul
       const last = buildjobs.lastOf(w.id, x.id)
       return {
         component: x.name, id: x.id, kind: x.kind, where: build.whereOf(x), summary: build.providerName(x),
-        pipeline: { tool: x.provider, ready: build.pipelineReady(x), error: x.pipelineError, yunxiao: x.yunxiao && { org: x.yunxiao.org, pipelineId: x.yunxiao.pipelineId }, github: x.github, jenkins: x.jenkins && { job: x.jenkins.job } },
+        pipeline: { tool: x.provider, ready: build.pipelineReady(x), error: x.pipelineError, yunxiao: x.yunxiao && { org: x.yunxiao.org, pipelineId: x.yunxiao.pipelineId, connection: x.yunxiao.connection || '自动（令牌本人的优先）', usedConnection: x.yunxiao.conn?.name }, github: x.github, jenkins: x.jenkins && { job: x.jenkins.job } },
         cmd: x.cmd, subdir: x.subdir, versionFile: x.versionFile, service: x.service, artifact: build.fileOf(x),
         usedBy: (w.deploys ?? []).filter((d) => d.build === x.id || (!d.build && list.length === 1)).map((d) => d.name),
         lastTry: last && { status: last.status, mode: last.mode, version: last.version, files: last.files, error: last.error, at: new Date(last.at).toLocaleString('zh-CN') },
@@ -1021,6 +1078,11 @@ async function buildTool(name: string, emp: Employee, a: any): Promise<ToolResul
       } else if ((a.provider === 'github' || a.provider === 'gitlab') && !w.credential) return fail('项目没配仓库令牌：request_credential group=代码仓库')
       next.provider = a.provider
       if (a.provider === 'local') next.where = 'local'
+    }
+    // 云效服务连接：指定用哪条（编号或名字；"" = 不指定，生成时先挑令牌本人的再挨个试）
+    if (a.connection !== undefined) {
+      if (next.provider !== 'yunxiao' || !next.yunxiao) return fail('connection 只对云效流水线有用（provider=yunxiao）')
+      next.yunxiao = { ...next.yunxiao, connection: s(a.connection, 80) || undefined }
     }
     if (next.kind === 'custom' && !next.cmd) return fail('custom 模板要给 cmd（在仓库根目录跑、把要发的东西放进 out/ 的命令）')
     if (next.where === 'pipeline' && next.provider === 'local') return fail('这个项目没有流水线工具（云效要 Codeup 仓库 + Codeup 凭证，GitHub 要项目配了令牌），不能设成「总是流水线」')
@@ -1121,7 +1183,8 @@ async function logWatchTool(run: Run, emp: Employee, a: { workspace?: string; ac
       const what = sg.length ? sg.map((x) => `${svName(x.server)} · ${x.kind === 'service' ? `服务 ${x.path}` : x.path}（${x.env}，${x.why}）`).join('\n') : '（发布目标里的都已经加过了）'
       const r = await put1(`监听日志${lw.employee ? '' : '，交给我'}`, body)
       if (r.isError) return r
-      return ok(`已经在扫「${w.name}」的日志（每分钟读新增的），扫到的问题交给${lw.employee ? get<Employee>('employees', lw.employee)?.name ?? '负责的员工' : '你'}。\n加上的：\n${what}\n不在里面的（nginx、别的程序写的）用 log_register workspace=… 再加。`)
+      const slow = [...new Set(logs.map((l) => get<Server>('servers', l.server)).filter((sv): sv is Server => !!sv && logwatch.modeOf(sv) === 'poll').map((sv) => sv.name))]
+      return ok(`已经在扫「${w.name}」的日志（服务器上的 Agent 实时读新增的，2 秒内发现${slow.length ? `；${slow.join('、')} 只用 SSH 接入或 Agent 要升级，每分钟读一次` : ''}），扫到的问题交给${lw.employee ? get<Employee>('employees', lw.employee)?.name ?? '负责的员工' : '你'}。\n加上的：\n${what}\n不在里面的（nginx、别的程序写的）用 log_register workspace=… 再加。`)
     }
     case 'set': {
       const body: Record<string, unknown> = {}
@@ -1245,7 +1308,7 @@ async function pipelineRead(emp: Employee, a: { tool?: string; id?: string; work
   } catch (e) { return fail(`读不到：${(e as Error).message}`) }
 }
 
-async function releaseTargetSet(run: Run, emp: Employee, a: { workspace?: string; name?: string; env?: string; package?: string; build?: string; servers?: string[]; dir?: string; script?: string; command?: string; health?: string; keep?: number; permission?: string; sign?: string }): Promise<ToolResult> {
+async function releaseTargetSet(run: Run, emp: Employee, a: { workspace?: string; name?: string; env?: string; package?: string; build?: string; servers?: string[]; dir?: string; script?: string; command?: string; health?: string; keep?: number; permission?: string; sign?: string; branches?: string[]; promoteFrom?: string; freeze?: { from: string; to: string; note?: string }[] }): Promise<ToolResult> {
   const w = findWs(String(a.workspace ?? '') || emp.workspace)
   if (!w) return fail('没有这个项目')
   if (w.id !== emp.workspace) return fail('只能配自己项目的发布目标')
@@ -1304,11 +1367,54 @@ async function releaseTargetSet(run: Run, emp: Employee, a: { workspace?: string
     if (yes) loosened = true
     else ai = old.ai
   }
+  // 能发哪些分支、只发哪个目标验证过的包、冻结窗口
+  let branches = old?.branches
+  if (a.branches !== undefined) {
+    branches = (Array.isArray(a.branches) ? a.branches : [String(a.branches)]).map((x) => String(x).trim()).filter(Boolean).slice(0, 20)
+    const badB = branches.find((b) => !/^[\w*?][\w./*?-]{0,199}$/.test(b) || b.includes('..'))
+    if (badB) return fail(`分支「${badB}」写得不对（字母数字 . / - _，* 代表任意，比如 feature_*）`)
+  }
+  let promoteFrom = old?.promoteFrom
+  if (a.promoteFrom !== undefined) {
+    const k = String(a.promoteFrom).trim()
+    if (!k || k === 'none') promoteFrom = undefined
+    else {
+      const src = (w.deploys ?? []).find((d) => d.name === k || d.id === k)
+      if (!src) return fail(`没有叫「${k}」的发布目标（release_list 看）`)
+      if (src.id === old?.id || src.name === name) return fail('不能只发它自己验证过的包')
+      promoteFrom = src.id
+    }
+  }
+  let freeze = old?.freeze
+  if (a.freeze !== undefined) {
+    const list: { from: number; to: number; note?: string }[] = []
+    for (const f of Array.isArray(a.freeze) ? a.freeze : []) {
+      const from = Date.parse(String(f?.from ?? '')), to = Date.parse(String(f?.to ?? ''))
+      if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return fail(`冻结窗口时间不对：${JSON.stringify(f)}（from / to 写带时区的时间，比如 2026-12-12T09:00+08:00，结束要晚于开始）`)
+      if (to > Date.now()) list.push({ from, to, ...(f.note ? { note: String(f.note).slice(0, 60) } : {}) })
+    }
+    freeze = list.slice(0, 50)
+  }
   const next: Deploy = {
     ...(old ?? { id: uid('dp'), keep: 5, autoRollback: true }), name, env, build: bid, servers: svs.map((s) => s!.id), package: pkg, dir: pkg ? undefined : dir || undefined,
     script: a.script !== undefined ? String(a.script).trim().replace(/[^\w./-]/g, '') || undefined : old?.script,
     command: a.command !== undefined ? String(a.command).trim().slice(0, 4000) || undefined : old?.command,
     health: health || undefined, keep: a.keep ? Math.max(1, Math.min(Number(a.keep) || 5, 30)) : old?.keep ?? 5, ai, sign,
+    branches: branches?.length ? branches : undefined, promoteFrom, freeze: freeze?.length ? freeze : undefined,
+  }
+  // 放宽发布的护栏（能发的分支变多、去掉 / 换掉「只发验证过的」、去掉 / 缩短冻结窗口）：主人本人点卡片
+  if (old) {
+    const wasRule = releases.branchRule(w, old), nowRule = releases.branchRule(w, next)
+    const looser: string[] = []
+    if (wasRule && (!nowRule || nowRule.some((b) => !wasRule.includes(b)))) looser.push(`能发的分支：${wasRule.join('、')} → ${nowRule ? nowRule.join('、') : '不限'}`)
+    if (old.promoteFrom && old.promoteFrom !== next.promoteFrom) looser.push(`不再只发「${(w.deploys ?? []).find((d) => d.id === old.promoteFrom)?.name ?? old.promoteFrom}」验证过的包${next.promoteFrom ? `（改成「${(w.deploys ?? []).find((d) => d.id === next.promoteFrom)?.name}」）` : ''}`)
+    const gone = (old.freeze ?? []).filter((f) => f.to > Date.now() && !(next.freeze ?? []).some((g) => g.from <= f.from && g.to >= f.to))
+    if (gone.length) looser.push(`去掉 / 缩短冻结窗口：${gone.map((f) => releases.freezeText(f)).join('；')}`)
+    if (looser.length) {
+      const yes = await confirmCard(run, emp, { title: `放宽「${w.name} → ${name}」的发布限制`, detail: looser.join('\n'), why: '放宽发布的护栏只能你本人定；不同意就照旧', danger: true })
+      if (!yes) { next.branches = old.branches; next.promoteFrom = old.promoteFrom; next.freeze = old.freeze }
+      else loosened = true
+    }
   }
   // 部署目录登记成「能部署」（发布要求的）：没登记的补上
   const added: string[] = []
@@ -1324,7 +1430,9 @@ async function releaseTargetSet(run: Run, emp: Employee, a: { workspace?: string
   audit({ via: emp.name, action: old ? 'release.target.update' : 'release.target.create', target: `${w.name} → ${name}（${svs.map((s) => s!.name).join('、')}${next.dir ? ` ${next.dir}` : ''}）${loosened ? ' · 权限改成直接发' : ''}`, level: loosened ? '危险' : '写', result: '成功', how: loosened ? '员工改、主人本人同意' : '员工' })
   const signText = next.sign ? `、用证书「${get<Credential>('credentials', next.sign)?.name ?? next.sign}」签名` : ''
   if (pkg) return ok(`${old ? '已改' : '已建'}发布目标「${name}」：编 ${buildLabel(w, next)}${signText}${!next.sign && pkg.platform === 'android' ? '（没签名：安卓包没签名装不上，用 sign 选一张证书）' : ''}，存进安装包 ${packages.PLATFORMS[pkg.platform].label} · ${packages.CHANNELS[pkg.channel]}（那一格只留最新）；${ai === 'auto' ? '你可以直接发' : '每次发之前会问主人'}。先 build_try 编通，再 release_publish。`)
-  return ok(`${old ? '已改' : '已建'}发布目标「${name}」：发 ${buildLabel(w, next)}${signText}，发到 ${svs.map((s) => s!.name).join('、')}${next.dir ? `，目录 ${next.dir}` : ''}${added.length ? `（已在 ${added.join('、')} 上把它登记成能部署）` : ''}；${ai === 'auto' ? '你可以直接发' : '每次发之前会问主人'}${prod && a.permission === 'auto' ? '（有生产服务器，只能「发前问主人」，这是 Opero 的规矩，主人也改不了；别让主人去页面上改）' : a.permission === 'auto' && ai !== 'auto' ? '（主人没同意放宽，照旧每次问）' : ''}。先 build_try 编通，再 release_publish。`)
+  const rule = releases.branchRule(w2, next)
+  const guard = [rule ? `只能发分支 ${rule.join('、')}` : '', next.promoteFrom ? `只发「${(w2.deploys ?? []).find((d) => d.id === next.promoteFrom)?.name}」验证过的包` : '', next.freeze?.length ? `冻结 ${next.freeze.map((f) => releases.freezeText(f)).join('；')}` : ''].filter(Boolean).join('；')
+  return ok(`${old ? '已改' : '已建'}发布目标「${name}」：发 ${buildLabel(w, next)}${signText}，发到 ${svs.map((s) => s!.name).join('、')}${next.dir ? `，目录 ${next.dir}` : ''}${added.length ? `（已在 ${added.join('、')} 上把它登记成能部署）` : ''}${guard ? `；${guard}` : ''}；${ai === 'auto' ? '你可以直接发' : '每次发之前会问主人'}${prod && a.permission === 'auto' ? '（有生产服务器，只能「发前问主人」，这是 Opero 的规矩，主人也改不了；别让主人去页面上改）' : a.permission === 'auto' && ai !== 'auto' ? '（主人没同意放宽，照旧每次问）' : ''}。先 build_try 编通，再 release_publish。`)
 }
 
 /** 员工能用的签名证书（主人允许员工用、给这个员工开了） */
@@ -1479,11 +1587,12 @@ function releaseList(a: { workspace?: string }): ToolResult {
   const sv = (id?: string) => (id ? get<Server>('servers', id)?.name ?? id : undefined)
   return ok(JSON.stringify(wss.map((w) => ({
     workspace: w.name,
-    builds: build.buildsOf(w).map((x) => `${x.name}：${providerName(x)}`), targets: (w.deploys ?? []).map((d) => ({ name: d.name, env: d.env ?? releases.serversOf(d).map((x) => get<Server>('servers', x)?.env).filter(Boolean).join(' / '), production: deployProtected(d, (x) => get<Server>('servers', x)), build: buildLabel(w, d), servers: releases.serversOf(d).map((x) => sv(x)), dir: d.dir, sign: !!d.sign, health: d.health, permission: d.ai ?? 'ask', running: releases.running(w.id, d.id) })),
+    builds: build.buildsOf(w).map((x) => `${x.name}：${providerName(x)}`), targets: (w.deploys ?? []).map((d) => ({ name: d.name, env: d.env ?? releases.serversOf(d).map((x) => get<Server>('servers', x)?.env).filter(Boolean).join(' / '), production: deployProtected(d, (x) => get<Server>('servers', x)), build: buildLabel(w, d), servers: releases.serversOf(d).map((x) => sv(x)), dir: d.dir, sign: !!d.sign, health: d.health, permission: d.ai ?? 'ask', running: releases.running(w.id, d.id),
+      branches: releases.branchRule(w, d) ?? '不限（release_publish 必须写 branch）', promoteFrom: d.promoteFrom ? (w.deploys ?? []).find((x) => x.id === d.promoteFrom)?.name : undefined, freeze: (d.freeze ?? []).map((f) => releases.freezeText(f)), frozenNow: releases.frozen(d) ? true : undefined })),
     latest: releases.list({ ws: w.id, limit: 5 }).map(releases.summary),
   })), null, 1))
 }
-async function releasePublish(run: Run, emp: Employee, a: { workspace?: string; target?: string; note?: string; reason?: string }): Promise<ToolResult> {
+async function releasePublish(run: Run, emp: Employee, a: { workspace?: string; target?: string; note?: string; reason?: string; branch?: string; from?: string }): Promise<ToolResult> {
   const w = findWs(String(a.workspace ?? '') || emp.workspace)
   if (!w) return fail('没有这个项目（release_list 看）')
   const d = (w.deploys ?? []).find((x) => x.name === a.target || x.id === a.target)
@@ -1491,14 +1600,33 @@ async function releasePublish(run: Run, emp: Employee, a: { workspace?: string; 
   if (emp.approval === 'plan') return fail('现在是「只看不改」')
   const mode = d.ai ?? 'ask'
   if (mode === 'off') return fail(`「${w.name} → ${d.name}」设成了不许员工发：告诉主人去网页上发`)
-  if (mode === 'ask') {
+  // 发什么：用别处验证过的包（from），或者某个分支（必须写）
+  let from: Release | undefined
+  try { from = a.from ? releases.resolveFrom(w, d, String(a.from)) : undefined } catch (e) { return fail((e as Error).message) }
+  const rule = releases.branchRule(w, d)
+  if (!from && d.promoteFrom) {
+    const ps = releases.promotable(w, d).slice(0, 5)
+    return fail(`「${d.name}」只发「${(w.deploys ?? []).find((x) => x.id === d.promoteFrom)?.name}」验证过的包：用 from 写那边的目标名（= 它现在线上那一份）或者发布编号。能用的：${ps.map((r) => `${r.id}（${r.targetName} ${r.version}，${r.branch ?? '?'}，${new Date(r.started).toLocaleString('zh-CN')}）`).join('；') || '还没有'}`)
+  }
+  const branch = from ? undefined : String(a.branch ?? '').trim()
+  if (!from && !branch) return fail(`发哪个分支？branch 必须写${rule ? `：「${d.name}」能发 ${rule.join('、')}` : `（项目分支是 ${w.branch}）`}；也可以用 from 发别的环境验证过的包`)
+  if (branch && !releases.branchAllowed(w, d, branch)) return fail(`「${d.name}」不能发分支 ${branch}：只能发 ${rule!.join('、')}`)
+  const what = from ? `用 ${from.targetName} ${from.version} 的包（提交 ${from.sha.slice(0, 7)}${from.branch ? `，分支 ${from.branch}` : ''}），不重新编` : `分支 ${branch}`
+  // 冻结窗口里：主人本人点卡片才发
+  const fz = releases.frozen(d)
+  let force = false
+  if (fz) {
+    const yes = await confirmCard(run, emp, { title: `冻结窗口里发布 ${w.name} → ${d.name}`, detail: `冻结：${releases.freezeText(fz)}\n这次：${what}\n${a.note ?? ''}`, why: String(a.reason ?? ''), danger: true })
+    if (!yes) return fail(`「${d.name}」在冻结窗口里（${releases.freezeText(fz)}），主人没同意发`)
+    force = true
+  } else if (mode === 'ask') {
     const svs = releases.serversOf(d).map((id) => get<Server>('servers', id)).filter(Boolean) as Server[]
-    const yes = await confirmCard(run, emp, { title: `发布 ${w.name} → ${d.name}`, detail: `${a.note ?? ''}\n\n编译：${buildLabel(w, d)}\n发到：${svs.map((x) => x.name).join('、')}${d.dir ? `（${d.dir}）` : ''}${d.command ? `\n部署命令：${d.command}` : ''}`, why: String(a.reason ?? ''), danger: deployProtected(d, (id) => get<Server>('servers', id)) })
+    const yes = await confirmCard(run, emp, { title: `发布 ${w.name} → ${d.name}`, detail: `${a.note ?? ''}\n\n发：${what}\n编译：${buildLabel(w, d)}\n发到：${svs.map((x) => x.name).join('、')}${d.dir ? `（${d.dir}）` : ''}${d.command ? `\n部署命令：${d.command}` : ''}`, why: String(a.reason ?? ''), danger: deployProtected(d, (id) => get<Server>('servers', id)) })
     if (!yes) return fail('主人没同意')
   }
   try {
-    const r = releases.start(w, d.id, { by: emp.name, emp, sid: run.sid, note: a.note ?? a.reason })
-    return ok(`已开始发布（${r.id}），进度在聊天的卡片里；发完我会告诉你结果${mode === 'auto' ? '，失败会把原因发给你接着修' : ''}`)
+    const r = releases.start(w, d.id, { by: emp.name, emp, sid: run.sid, note: a.note ?? a.reason, branch, from, force })
+    return ok(`已开始发布（${r.id}，${what}），进度在聊天的卡片里；发完我会告诉你结果${mode === 'auto' ? '，失败会把原因发给你接着修' : ''}`)
   } catch (e) { return fail((e as Error).message) }
 }
 function releaseStatus(a: { id?: string; workspace?: string }): ToolResult {

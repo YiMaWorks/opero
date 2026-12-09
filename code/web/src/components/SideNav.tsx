@@ -10,6 +10,7 @@ import { DEMO_CONFIG } from '../pages/apps'
 import { LIVE } from '../mode'
 import { AppIcon } from './AppIcon'
 import { empGroups } from '../empGroups'
+import { groupsOf } from './GroupPicker'
 
 interface Props {
   tab: Exclude<Tab, 'chat'>
@@ -59,14 +60,21 @@ export function SideNav({ tab, active, onPick }: Props) {
   } else if (tab === 'workspace') {
     title = '项目'
     action = { label: '接入仓库', route: { page: 'workspaceAdd' } }
-    const open = LIVE ? s.liveIssues.filter((i) => i.status === 'new' || i.status === 'fixing').length : s.issues.filter((i) => i.status === 'new' || i.status === 'watching' || i.status === 'fixing').length
+    const open = LIVE ? s.liveIssues.filter((i) => i.status === 'new').length : s.issues.filter((i) => i.status === 'new' || i.status === 'watching' || i.status === 'fixing').length
     body = (
       <>
         {item({ page: 'workspaces' }, '全部项目', <TabIcon tab="workspace" />, <em>{s.workspaces.length}</em>)}
-        {item({ page: 'issues' }, '问题清单', <AppIcon page="issues" size={21} plain />, open ? <em className="hot" title="没处理的线上问题：点进去每个点「修复 / 已知 / 忽略 7 天」，数字就减">{open}</em> : undefined)}
+        {item({ page: 'issues' }, LIVE ? '待处理' : '问题清单', <AppIcon page="issues" size={21} plain />, open ? <em className="hot" title={LIVE ? '所有项目里员工记下来、等你处理的：交给员工 / 以后再说 / 不用修，数字就减' : '没处理的线上问题：点进去每个点「修复 / 已知 / 忽略 7 天」，数字就减'}>{open}</em> : undefined)}
         <div className="side-sep" />
-        {s.workspaces.filter((w) => match(w.name + w.repo)).map((w) =>
-          item({ page: 'workspace', params: { id: w.id } }, w.name, letter(w.name.slice(0, 1).toUpperCase()), LIVE && s.liveReleases.some((r) => r.ws === w.id && r.status === 'running') ? <em className="hot">发布中</em> : undefined, `${w.branch} · ${w.last}`))}
+        {/* 有分组就按分组加小标题（同员工那栏），没分组的放最后；搜分组名也能搜到 */}
+        {(() => {
+          const ws = s.workspaces.filter((w) => match(w.name + w.repo + (w.group ?? '')))
+          const one = (w: typeof ws[number]) => item({ page: 'workspace', params: { id: w.id } }, w.name, letter(w.name.slice(0, 1).toUpperCase()), LIVE && s.liveReleases.some((r) => r.ws === w.id && r.status === 'running') ? <em className="hot">发布中</em> : undefined, [w.branch, w.last].filter(Boolean).join(' · '))
+          const groups = groupsOf(s.workspaces)
+          if (!groups.length) return ws.map(one)
+          return [...groups.map((g) => ({ g, l: ws.filter((w) => w.group === g) })), { g: '', l: ws.filter((w) => !w.group) }].filter((x) => x.l.length).flatMap((x) => [
+            <div key={`wg-${x.g}`} className="side-group" data-no-i18n={x.g ? '' : undefined}>{x.g || '没分组'}</div>, ...x.l.map(one)])
+        })()}
       </>
     )
   } else if (tab === 'apps') {

@@ -4,7 +4,7 @@
 //     ③ 接口不认这个令牌时，主人点「刷新」才退回发一条最小的测试请求拿 ②（runner.probeClaudeQuota）。
 //   Codex：能主动问——`codex app-server` 的 account/rateLimits/read（一行一个 JSON：initialize → initialized → 请求），
 //     primary / secondary 各有 usedPercent、windowDurationMins、resetsAt（秒）。不花钱、不占额度，打开页面和每 10 分钟问一次。
-// 派活挑账号时也看这个（runner.pickAccount）：剩得多的优先，员工指定的账号快用完（剩 < 5%）就先用别的。
+// 派活不按用量换账号（runner.pickAccount 就用选的）；到上限时聊天里说几点恢复、现在还有哪些账号能用，主人自己换。
 import crypto from 'node:crypto'
 import { kvGet, kvSet, get } from './db.ts'
 import * as hosts from './hosts.ts'

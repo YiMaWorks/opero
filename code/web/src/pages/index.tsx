@@ -2,6 +2,7 @@
 import type { Route } from '../types'
 import type { Nav } from './nav'
 import { ChatSettingsPage, EmployeeEditPage, EmployeePage, EmployeesPage, MemoryPage } from './people'
+import { TodosPage } from './todos'
 import { IssuePage, IssuesPage, WorkspaceAddPage, WorkspacePage, WorkspacesPage } from './workspace'
 import {
   AppsPage, AuditPage, CredentialEditPage, CredentialsPage, DataPage, PluginsPage, QueryPage, ReleasePage, ReleasesPage,
@@ -53,7 +54,8 @@ function livePage(route: Route, p: { params: Record<string, any>; nav: Nav }) {
     case 'security': return <LiveSecurityPage {...p} />
     case 'executors': return <ExecutorsPage {...p} />
     case 'comingSoon': return <ComingSoonPage {...p} />
-    case 'issues': return <LiveIssuesPage {...p} />
+    case 'issues': return <TodosPage {...p} /> // 所有项目的待处理（会话右下角打开的是一个项目的）
+    case 'todos': return <TodosPage {...p} />
     case 'issue': return <LiveIssuePage {...p} />
     case 'memory': return <LiveMemoryPage {...p} />
     case 'history': return <LiveHistoryPage {...p} />

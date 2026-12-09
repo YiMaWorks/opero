@@ -10,6 +10,22 @@ import type { Employee, Workspace } from './types.ts'
 
 const on = (w: Workspace) => ({ host: w.server, cwd: w.dir })
 const withCred = (w: Workspace) => ({ ...on(w), cred: w.credential, timeoutMs: 180_000 })
+/** 提交用谁的名字：项目设了提交人就用它，不然员工（没有员工 = Opero） */
+export const authorOf = (w: Workspace, emp?: Employee) => w.author ?? (emp ? { name: emp.name, email: `${emp.id}@opero.local` } : { name: 'opero', email: 'opero@opero.local' })
+const as = (w: Workspace, emp?: Employee) => { const a = authorOf(w, emp); return ['-c', `user.name=${a.name}`, '-c', `user.email=${a.email}`] }
+/** 把项目的提交人写进仓库的本地 git 配置（员工在终端里自己提交也用它）；清掉了就把配置去掉 */
+export async function applyAuthor(w: Workspace): Promise<{ ok: boolean; msg: string }> {
+  if ((await git(['rev-parse', '--git-dir'], on(w)).catch(() => ({ code: 1, out: '' }))).code !== 0) return { ok: false, msg: '项目的代码还没拉下来，拉好后会自动设上' }
+  try {
+    if (w.author) {
+      for (const [k, v] of [['user.name', w.author.name], ['user.email', w.author.email]]) {
+        const r = await git(['config', '--local', k, v], on(w))
+        if (r.code !== 0) return { ok: false, msg: r.out.slice(-200) }
+      }
+    } else for (const k of ['user.name', 'user.email']) await git(['config', '--local', '--unset', k], on(w))
+    return { ok: true, msg: '' }
+  } finally { await handBackDir(w.server, w.dir) }
+}
 // 项目一定自动同步（多端一起用才不出问题），不再有开关；老数据里的 autoSync: false 也不管
 export const autoOn = (w?: Workspace) => !!w
 
@@ -19,6 +35,7 @@ export async function preSync(w: Workspace, emp?: Employee): Promise<string> {
   if ((await git(['rev-parse', '--git-dir'], on(w)).catch(() => ({ code: 1, out: '' }))).code !== 0) {
     try {
       await cloneWorkspace(w)
+      if (w.author) await applyAuthor(w).catch(() => {})
       const cur = get<Workspace>('workspaces', w.id)
       if (cur) inspect(cur).then((info) => { const next = { ...cur, ...info }; put('workspaces', next); emit({ t: 'put', coll: 'workspaces', item: next }) }).catch(() => {})
       return '（Opero：这个项目之前没拉下来，刚重新拉好了）'
@@ -51,7 +68,7 @@ export async function preSync(w: Workspace, emp?: Employee): Promise<string> {
     if (!w.credential) return notes.filter(Boolean).join('\n')
     const up = await git(['rev-parse', '--abbrev-ref', '@{u}'], on(w))
     if (up.code !== 0) return notes.filter(Boolean).join('\n')
-    const r = await git(['-c', 'user.name=opero', '-c', 'user.email=opero@opero.local', 'rebase', '--autostash', '@{u}'], on(w))
+    const r = await git([...as(w), 'rebase', '--autostash', '@{u}'], on(w))
     if (r.code !== 0) {
       await git(['rebase', '--abort'], on(w))
       notes.push(`（Opero：远端有新提交，和本地改动冲突，没能自动变基。先用 git_sync 拉最新、解决冲突再干：${r.out.slice(-300)}）`)
@@ -73,8 +90,9 @@ export async function postSync(w: Workspace, emp: Employee, o: { ok: boolean; st
     const st = await git(['status', '--porcelain'], on(w))
     if (st.out.trim()) {
       const subject = (o.ask.replace(/\s+/g, ' ').trim() || '按主人的要求修改').slice(0, 72)
-      const msg = `${done ? '' : '[未完成] '}${subject}\n\n${emp.name} · Opero`
-      const c = await git(['-c', `user.name=${emp.name}`, '-c', `user.email=${emp.id}@opero.local`, 'commit', '-q', '-m', msg], on(w))
+      // 设了提交人：提交说明里不写员工名字（哪个员工做的在 Opero 的操作记录里）
+      const msg = `${done ? '' : '[未完成] '}${subject}${w.author ? '' : `\n\n${emp.name} · Opero`}`
+      const c = await git([...as(w, emp), 'commit', '-q', '-m', msg], on(w))
       if (c.code !== 0) return `自动提交失败：${c.out.slice(-200)}`
       lines.push(`已提交${done ? '' : `（这一轮${o.stopped ? '你让停下了' : '没做完'}，标了「[未完成]」）`}`)
     }
@@ -98,7 +116,7 @@ async function pushHead(w: Workspace): Promise<{ code: number; out: string; conf
   let p = await git(['push', '-u', 'origin', 'HEAD'], withCred(w))
   if (p.code !== 0 && /rejected|fetch first|non-fast-forward/i.test(p.out)) {
     await git(['fetch', '--all', '--prune'], withCred(w))
-    const r = await git(['-c', 'user.name=opero', '-c', 'user.email=opero@opero.local', 'rebase', '@{u}'], on(w))
+    const r = await git([...as(w), 'rebase', '@{u}'], on(w))
     if (r.code !== 0) {
       await git(['rebase', '--abort'], on(w))
       return { code: 1, out: r.out, conflict: true }
@@ -148,8 +166,8 @@ export async function revertRun(w: Workspace, before: string, after: string, tit
       await git(['revert', '--abort'], on(w))
       throw new Error(`后面的改动动过同样的地方，撤不干净，没动：${r.out.slice(-200)}`)
     }
-    const msg = `撤销：${title.replace(/\s+/g, ' ').trim().slice(0, 60) || '上一轮的改动'}\n\nRevert ${before.slice(0, 7)}..${after.slice(0, 7)} · Opero`
-    const c = await git(['-c', 'user.name=opero', '-c', 'user.email=opero@opero.local', 'commit', '-q', '-m', msg], on(w))
+    const msg = `撤销：${title.replace(/\s+/g, ' ').trim().slice(0, 60) || '上一轮的改动'}\n\nRevert ${before.slice(0, 7)}..${after.slice(0, 7)}${w.author ? '' : ' · Opero'}`
+    const c = await git([...as(w), 'commit', '-q', '-m', msg], on(w))
     if (c.code !== 0) throw new Error(`提交失败：${c.out.slice(-200)}`)
     if (!w.credential) return '已撤销（没配仓库令牌，没推送）'
     const p = await pushHead(w)

@@ -4,7 +4,7 @@ import { Pencil } from 'lucide-react'
 import { IconBack, IconChevron, IconClose } from './icons'
 
 export function PageHeader({ title, sub, onBack, onClose, right }: {
-  title: ReactNode; sub?: string; onBack?: () => void; onClose?: () => void; right?: ReactNode
+  title: ReactNode; sub?: ReactNode; onBack?: () => void; onClose?: () => void; right?: ReactNode
 }) {
   return (
     <header className="page-head">

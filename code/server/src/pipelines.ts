@@ -119,10 +119,10 @@ export async function gitlabGenerate(w: Workspace, jobs: GitlabJob[]): Promise<v
     await put('.gitlab-ci.yml', `${String(root).replace(/\s*$/, '\n')}\n${inc}`, 'ci: include Opero build job')
   }
 }
-export async function gitlabRun(w: Workspace, component: string, rid: string, dir: string, step: Step, unpack: (file: string, dir: string) => void): Promise<void> {
+export async function gitlabRun(w: Workspace, component: string, rid: string, dir: string, step: Step, unpack: (file: string, dir: string) => void, branch?: string): Promise<void> {
   const { api } = gitlabOf(w)
   const up = uploadUrl(rid)
-  const p = await api('POST', '/pipeline', { ref: w.branch || 'main', variables: [{ key: 'OPERO_UPLOAD', value: up.url }, { key: 'OPERO_RELEASE', value: rid }, { key: 'OPERO_COMPONENT', value: component }] })
+  const p = await api('POST', '/pipeline', { ref: branch || w.branch || 'main', variables: [{ key: 'OPERO_UPLOAD', value: up.url }, { key: 'OPERO_RELEASE', value: rid }, { key: 'OPERO_COMPONENT', value: component }] })
   step(`GitLab 流水线 #${p.id} 开始了：${p.web_url ?? ''}`)
   const t0 = Date.now()
   for (;;) {

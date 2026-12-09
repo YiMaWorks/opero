@@ -134,6 +134,7 @@ export function RunFoot({ card, onAction }: { card: Card; onAction: OnAction }) 
             {`${files} 个文件`} <span className="add" data-no-i18n="">+{d.ins}</span> <span className="del" data-no-i18n="">−{d.del}</span>
           </button>
         )}
+        {Number(d.todos) > 0 && <span className="run-foot-todo" title="这一轮员工记进「待处理」的：会话右下角项目旁边的「待处理」里处理">{`新记了 ${d.todos} 条待处理`}</span>}
         <span title={d.billing === 'sub' ? '计入订阅额度（执行器报的估算）' : '按量计费'}>本次 <b data-no-i18n="">{usd(Number(d.cost) || 0)}</b> · 会话 <b data-no-i18n="">{usd(Number(d.sessionCost) || 0)}</b>（{d.billing === 'sub' ? '订阅' : '按量'}）</span>
         {open && card.actions.map((a) => (
           <button key={a.id} type="button" title={a.label} className={'run-foot-chip' + (a.style === 'primary' ? ' strong' : '')} onClick={() => onAction(card, a)}>{a.id === 'revert' ? '撤销' : a.label.replace('这次改动', '').replace(/^发布到/, '发到 ') || '发布'}</button>
@@ -378,6 +379,7 @@ function ReleaseCard({ card, onAction }: { card: Card; onAction: OnAction }) {
         {d.version ? <span className="mono rel2-v" data-no-i18n="">{d.version}</span> : <span className="rel2-wait">取最新提交…</span>}
         {d.sha && !String(d.sha).startsWith(String(d.version)) && <span className="mono rel2-sha" title={`提交 ${d.sha}`} data-no-i18n="">{String(d.sha).slice(0, 7)}</span>}
         {d.comp && <span>{d.comp}</span>}
+        {d.from ? <span className="rel2-src">{`用 ${d.from} 的包`}</span> : d.branch ? <span className="mono rel2-src" title="分支" data-no-i18n="">{`⎇ ${d.branch}`}</span> : null}
         <span>{d.by}</span>
       </div>
       {d.note && <p className="rel2-note" data-no-i18n="">{d.note}</p>}

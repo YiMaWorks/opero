@@ -31,10 +31,12 @@ export function execOnEnv(sv: Server, command: string, env: Record<string, strin
   return execSsh(sv, `${exp}${cwd ? `cd '${cwd}' && ` : ''}${command}`, timeoutMs).then(clean)
 }
 
+const HAS_BASH = ['/bin/bash', '/usr/bin/bash'].some((f) => { try { return fs.statSync(f).isFile() } catch { return false } })
 function execLocal(command: string, timeoutMs: number, env: Record<string, string> = {}, cwd?: string): Promise<ExecResult> {
   const t0 = Date.now()
   return new Promise((resolve) => {
-    const p = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } as Record<string, string>, cwd })
+    // 有 bash 用 bash（编译模板、部署脚本里有 set -o pipefail 这类 bash 才认的）；没有才退回 sh
+    const p = spawn(HAS_BASH ? 'bash' : 'sh', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } as Record<string, string>, cwd })
     let out = ''
     const add = (b: Buffer) => { if (out.length < MAX_OUT) out += b.toString() }
     p.stdout.on('data', add)
@@ -169,13 +171,14 @@ export function startHealthLoop() {
 // ---------- 只读命令判断（认不出的一律当写） ----------
 // 只读的才不用确认，所以宁可错当成写：白名单里的命令，再按子命令 / 参数排除会改东西的用法。
 // （env 不在名单里：env 后面能跟任意命令；换行、分号、&、反引号、$()、重定向一律当写）
-const RO = /^(cat|head|tail|less|grep|egrep|zgrep|zcat|ls|ll|df|du|free|uptime|uname|whoami|id|hostname|date|ps|top|pgrep|ss|netstat|lsof|ip|ifconfig|ping|dig|nslookup|curl|wget|journalctl|systemctl|docker|nginx|stat|file|wc|sort|uniq|awk|sed|cut|tr|find|which|printenv|echo|pwd|nproc|lscpu|lsblk|mount|vmstat|iostat|dmesg|last|w|who|git|tree|md5sum|sha256sum|jq|crontab|kubectl)\b/
+const RO = /^(docker-compose|cat|head|tail|less|grep|egrep|zgrep|zcat|ls|ll|df|du|free|uptime|uname|whoami|id|hostname|date|ps|top|pgrep|ss|netstat|lsof|ip|ifconfig|ping|dig|nslookup|curl|wget|journalctl|systemctl|docker|nginx|stat|file|wc|sort|uniq|awk|sed|cut|tr|find|which|printenv|echo|pwd|nproc|lscpu|lsblk|mount|vmstat|iostat|dmesg|last|w|who|git|tree|md5sum|sha256sum|jq|crontab|kubectl)\b/
 const WRITE_SUB: [RegExp, RegExp][] = [
   [/^systemctl\b/, /^systemctl\s+(status|is-active|is-enabled|is-failed|list-units|list-timers|list-unit-files|show|cat)\b/],
-  [/^docker\b/, /^docker\s+(ps|logs|images|inspect|stats|top|version|info)\b/],
+  [/^docker\b/, /^docker\s+(ps|logs|images|inspect|stats(?=.*--no-stream)|top|version|info|port|diff|history|(container|image|network|volume)\s+(ls|inspect|logs|port|top|diff|history)|compose\s+((-f|--file|-p|--project-name|--project-directory|--env-file)\s+\S+\s+)*(ps|config|logs|ls|images|top|version|port))\b/],
+  [/^docker-compose\b/, /^docker-compose\s+((-f|--file|-p|--project-name|--project-directory|--env-file)\s+\S+\s+)*(ps|config|logs|images|top|version|port)\b/],
   [/^nginx\b/, /^nginx\s+-(t|T|v|V)\b/],
   // git：只认看的子命令；branch 只认列出来，remote 只认 -v / show / get-url
-  [/^git\b/, /^git\s+(status|log|diff|show|rev-parse|describe|blame|ls-files|shortlog|branch|remote(\s+(-v|show|get-url)\b.*)?$)/],
+  [/^git\b/, /^git\s+(status|log|diff|show|rev-parse|describe|blame|ls-files|shortlog|branch|remote(\s+(-v|show|get-url)\b.*)?$)(?!.*--output)/],
   [/^git\s+branch\b/, /^git\s+branch(?!.*\s(-[a-zA-Z]*[dDmMcCfu]\b|--(delete|move|copy|force|set-upstream-to|set-upstream|unset-upstream|edit-description)\b))(?!\s+[^-\s])/],
   [/^git\s+remote\b/, /^git\s+remote(\s+(-v|show|get-url)\b.*)?$/],
   [/^crontab\b/, /^crontab\s+-l\b/],
@@ -185,7 +188,8 @@ const WRITE_SUB: [RegExp, RegExp][] = [
   [/^wget\b/, /^wget(?=.*(\s-[a-zA-Z]*O\s*-(\s|$)|--spider|--output-document=-))(?!.*--(post-data|post-file|body-data|method)\b)/],
   // sed：不许 -i，也不许 w（写文件）、e（跑命令）这类命令
   [/^sed\b/, /^sed(?!.*(\s-[a-zA-Z]*i|--in-place))(?!.*([/;'"{}\s\d$]|^)(w|W|e)(\s|'|"|$))/],
-  [/^awk\b/, /^awk(?!.*\b(system|close)\s*\()(?!.*\|\s*getline)/],
+  // awk：程序在引号里，print > "文件"、print | "命令" 都能写 / 跑：有 > 或 | 就当写
+  [/^awk\b/, /^awk(?!.*\b(system|close)\s*\()(?![^]*[>|])/],
   [/^find\b/, /^find(?!.*\s-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)\b)/],
   [/^sort\b/, /^sort(?!.*\s(-[a-zA-Z]*o\b|--output\b))/],
   [/^date\b/, /^date(?!.*\s(-[a-zA-Z]*s\b|--set\b))/],
@@ -198,15 +202,110 @@ const WRITE_SUB: [RegExp, RegExp][] = [
   [/^ss\b/, /^ss(?!.*\s(-[a-zA-Z]*K\b|--kill\b))/],
   [/^top\b/, /^top\s+.*-b\b/],
 ]
-export function isReadOnly(cmd: string): boolean {
+/** 只读的命令直接跑；不是的返回哪一段认不出（给确认卡片上说清楚）。
+ *  组合命令（; && || | 换行、for / if / while、cd、变量赋值、$(…)）拆开一段段看，每段都得是只读的；
+ *  重定向只认丢掉输出（>/dev/null、2>&1）和从文件读（< 文件）；反引号、<<、<( )、后台 & 一律当写。宁可错当成写。 */
+export function writeWhy(cmd: string, depth = 0): string {
   const c = cmd.trim()
-  if (!c || /[;&`\n\r]|\$\(|>|\|\s*(sh|bash|zsh|sudo|tee|xargs|env|python3?|perl|ruby|node)\b|\bsudo\b/.test(c)) return false
-  return c.split('|').every((part) => {
-    const p = part.trim()
-    if (!RO.test(p)) return false
-    for (const [is, ok] of WRITE_SUB) if (is.test(p) && !ok.test(p)) return false
-    return true
-  })
+  if (!c) return '命令是空的'
+  if (depth > 3) return '嵌套太深'
+  if (/\bsudo\b/.test(c)) return 'sudo'
+  const segs: string[] = []
+  let cur = ''
+  let q: '' | "'" | '"' = ''
+  for (let i = 0; i < c.length; i++) {
+    const ch = c[i]
+    if (q === "'") { cur += ch; if (ch === "'") q = ''; continue }
+    if (ch === '\\') { cur += ch + (c[i + 1] ?? ''); i++; continue }
+    if (ch === '`') return '反引号里的命令'
+    if (ch === '$' && c[i + 1] === '(') {
+      // $( … )：里面的命令也得是只读的；整个换成一个占位
+      let d = 0, j = i + 1, qq: '' | "'" | '"' = ''
+      for (; j < c.length; j++) {
+        const x = c[j]
+        if (qq) { if (x === qq) qq = ''; else if (x === '\\') j++; continue }
+        if (x === "'" || x === '"') qq = x
+        else if (x === '\\') j++
+        else if (x === '(') d++
+        else if (x === ')' && --d === 0) break
+      }
+      if (j >= c.length) return '括号没配对'
+      const inner = c.slice(i + 2, j)
+      if (inner.startsWith('(')) return '算术 / 子命令写法认不出'
+      const w = writeWhy(inner, depth + 1)
+      if (w) return w
+      cur += 'X'
+      i = j
+      continue
+    }
+    if (q === '"') { cur += ch; if (ch === '"') q = ''; continue }
+    if (ch === "'" || ch === '"') { q = ch; cur += ch; continue }
+    // 下面都是引号外面
+    if (ch === '<') {
+      if (c[i + 1] === '<' || c[i + 1] === '(') return 'heredoc / <( ) 认不出'
+      cur += ch // 从文件读：没问题
+      continue
+    }
+    if (ch === '>' || (ch === '&' && c[i + 1] === '>')) {
+      // 重定向：只认丢掉输出、并到另一个输出
+      const rest = c.slice(ch === '&' ? i + 1 : i)
+      const m = /^(>>?|>\|)\s*(\/dev\/null\b|&[12]\b|&-)/.exec(rest)
+      if (!m) return `写文件（${rest.slice(0, 30)}）`
+      cur = cur.replace(/\s*[12]?$/, ' ')
+      i += (ch === '&' ? 1 : 0) + m[0].length - 1
+      continue
+    }
+    if (ch === '\n' || ch === ';') { segs.push(cur); cur = ''; continue }
+    if (ch === '&') {
+      if (c[i + 1] === '&') { segs.push(cur); cur = ''; i++; continue }
+      return '放到后台跑（&）'
+    }
+    if (ch === '|') {
+      segs.push(cur); cur = ''
+      if (c[i + 1] === '|' || c[i + 1] === '&') i++
+      continue
+    }
+    cur += ch
+  }
+  if (q) return '引号没配对'
+  segs.push(cur)
+  for (const raw of segs) {
+    const w = segWhy(raw, depth)
+    if (w) return w
+  }
+  return ''
+}
+export const isReadOnly = (cmd: string): boolean => !writeWhy(cmd)
+
+/** 一段（没有 ; && | 了）：去掉流程控制、赋值、cd 这些不改东西的，剩下的命令按白名单看 */
+function segWhy(raw: string, depth: number): string {
+  let p = raw.trim().replace(/^[({]\s*/, '').replace(/\s*[)}]$/, '').trim()
+  for (;;) {
+    const m = /^(then|do|else|if|elif|while|until|!)\s+/.exec(p)
+    if (!m) break
+    p = p.slice(m[0].length).trim()
+  }
+  if (!p || /^(done|fi|esac|then|do|else|\{|\}|\(|\))$/.test(p)) return ''
+  if (/^for\s+[A-Za-z_]\w*\s+in\b/.test(p) || /^for\s+[A-Za-z_]\w*\s*$/.test(p)) return ''
+  // 开头的变量赋值（A=1 cmd / export A=1）：能改程序去哪找、怎么加载的那几个不行
+  for (;;) {
+    const m = /^(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s"']*)\s*/.exec(p)
+    if (!m) break
+    if (/^(PATH|LD_\w+|BASH_ENV|ENV|IFS|PS4|PROMPT_COMMAND|GIT_\w+)$/.test(m[1])) return `改 ${m[1]}`
+    p = p.slice(m[0].length).trim()
+  }
+  if (!p) return ''
+  if (/^env\s*$/.test(p)) return '' // 只是列出环境变量（env 后面跟命令的不行）
+  if (/^(cd|pushd|popd|true|false|:|test|\[|\[\[|read|sleep|basename|dirname|readlink|realpath|printf|set\s+-[eouxv]+|set\s+-o\s+\w+|shopt\s+-s\s+\w+)(\s|$)/.test(p)) return ''
+  // timeout 10 cmd / nice cmd：看后面的
+  const t = /^(timeout(\s+-\S+)*\s+\d+[smh]?|nice(\s+-n\s*-?\d+)?)\s+/.exec(p)
+  if (t) return segWhy(p.slice(t[0].length), depth)
+  // docker exec [选项] 容器 命令：看容器里跑的那条
+  const dx = /^docker\s+(container\s+)?exec\s+((?:-(?:-user|-workdir|-env|u|w|e)\s+\S+\s+|-[ditT]+\s+|--(?:interactive|tty|detach)\s+)*)(\S+)\s+(.+)$/.exec(p)
+  if (dx) return /\s-[a-zA-Z]*d|--detach/.test(` ${dx[2]}`) ? 'docker exec -d（放到后台）' : writeWhy(dx[4], depth + 1)
+  if (!RO.test(p)) return `认不出是只读的：${p.slice(0, 60)}`
+  for (const [is, ok] of WRITE_SUB) if (is.test(p) && !ok.test(p)) return `会改东西：${p.slice(0, 60)}`
+  return ''
 }
 
 /** 明显危险：不管审核方式，都要你本人确认 */

@@ -335,6 +335,7 @@ export default function App() {
   const chatEl = session && (
     <ErrorBoundary key={session.id} title="这个会话显示出错了">
     <Chat session={session} mobile={mobile}
+      onOpenSession={openSession}
       onBack={() => { setCurrent(null); setPanel(null) }}
       onCardAction={onCardAction(session.id)}
       onMenu={(m) => {
