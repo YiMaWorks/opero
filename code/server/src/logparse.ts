@@ -91,7 +91,8 @@ export function scanText(text: string, w: Rules): Hit[] {
     const fp = crypto.createHash('sha1').update(`${rule ?? ''}|${norm}`).digest('hex').slice(0, 16)
     const cur = by.get(fp)
     if (cur) { cur.count++; if (RANK[level] > RANK[cur.level]) cur.level = level; continue }
-    const title = first.replace(/^\S*\d{2}[:\-/]\d{2}\S*(\s+\S*\d{2}:\d{2}\S*)?\s*/, '').trim().slice(0, 110) || norm.slice(0, 110)
+    // 标题：去掉开头的时间戳；MyBatis 这类「### Cause: …」去掉前面的 #，看着像句话
+    const title = first.replace(/^\S*\d{2}[:\-/]\d{2}\S*(\s+\S*\d{2}:\d{2}\S*)?\s*/, '').replace(/^#+\s*/, '').trim().slice(0, 110) || norm.slice(0, 110)
     by.set(fp, { fp, title, level, sample: rec.slice(0, 4000), count: 1, rule })
   }
   return [...by.values()]

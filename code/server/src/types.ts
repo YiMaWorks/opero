@@ -385,8 +385,8 @@ export interface Issue {
   server?: string
   workspace?: string
   severity: 'high' | 'mid' | 'low'
-  /** new 待处理 / fixing 交给员工了 / fixed 处理好了 / known 已知 / ignored 不用修（有 ignoreUntil 的是暂时忽略）/ later 以后再说（到 ignoreUntil 回到待处理） */
-  status: 'new' | 'fixing' | 'fixed' | 'known' | 'ignored' | 'later'
+  /** new 待处理 / checking 交给员工先查（只查不改，查完回到 new 等主人定）/ fixing 交给员工修了 / fixed 处理好了 / known 已知 / ignored 不用修（有 ignoreUntil 的是暂时忽略）/ later 以后再说（到 ignoreUntil 回到待处理） */
+  status: 'new' | 'checking' | 'fixing' | 'fixed' | 'known' | 'ignored' | 'later'
   count: number
   first: number
   last: number

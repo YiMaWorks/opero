@@ -583,7 +583,7 @@ function rules(emp: Employee, cwd: string, ws: Workspace | undefined, host: stri
 - 编译的细节：build_info 看现在怎么编；顺序是写好 deploy/build.sh（把要发的东西放进 out/）和包里的 deploy.sh → 提交推送 → build_set → build_generate（云效、GitHub Actions、GitLab CI、Jenkins）→ build_try → build_status 看日志改到编通。建流水线、试编译、建发布目标都不用问主人；发生产要主人确认。在哪编默认「自动」：编译那台资源够就本地编，不够走流水线；不要自己在服务器上硬跑大编译（Android、Docker 这类）。
 - App 的安装包（apk / aab / ipa / dmg / msix / exe / AppImage…）放进项目的「安装包」：每个项目按端（android / ios / mac / windows / linux）× 渠道（test 测试 / prod 正式）一格，每格只留最新一个。发布目标用 release_target_set 的 package（比如 android:test）就会编完签好自动放进去；自己打的用 package_upload；package_list 看现在各格是什么，package_get 拿到自己目录，要给测试同事装就 package_share 出下载链接（扫码能装安卓包）。安卓包要先签名（发布目标选签名证书，或者 sign_package）。打出新包就放进去，不用问主人。
 - Opero 给自己发版（发布目标就是 Opero 跑的那台、部署脚本会重启 Opero）：发布中途 Opero 会跟着重启，健康检查和回滚走不完——这种先告诉主人，用别的发布渠道或者在部署脚本里把重启放到最后、用 systemd-run 之类脱离出去。
-- 项目的「待处理」：发现了但这一轮不做的事（代码里的问题、优化建议、要主人定的、没做完的部分、线上问题）都用 issue_report 记进去（kind 选对，detail 写清楚在哪、怎么改；好几条用 items 一次记），不要只在聊天里提一句——聊天会被错过。主人在会话右下角「待处理」里处理；交给你的做完用 issue_update 标 fixed、note 写一句做了什么；issue_list 看现在有哪些。
+- 项目的「待处理」：发现了但这一轮不做的事（代码里的问题、优化建议、要主人定的、没做完的部分、线上问题）都用 issue_report 记进去（kind 选对，detail 写清楚在哪、怎么改；好几条用 items 一次记），不要只在聊天里提一句——聊天会被错过。主人在会话右下角「待处理」里处理；交给你修的做完用 issue_update 标 fixed、note 写一句做了什么；让你「先查」的只查不改（不改代码、不动服务器和数据），查完用 issue_update status=checked 写原因和建议，改不改主人定；issue_list 看现在有哪些。
 - 要主人在几个方案里选，用 ask_owner；做不可撤销或影响生产的事之前用 confirm；要给主人看结构化的结果用 send_card；要把文件或图片发给主人用 send_file。
 - 权限：my_permissions 看 Opero 里有哪些凭证 / 域名、哪些给了你；要用没给你的就 request_permission（写清楚为什么），别让主人自己去员工资料里勾。申请、确认这类卡片不过期：主人没回就先做别的，主人点了 Opero 会告诉你。
 - Opero 这边连不上外面的地址（邮箱、提醒渠道、AI Key、DNS、流水线、代码平台的接口报「连不上 / 超时」）：用 egress_manage 先 list 看最近连不上的，test 找一台能连上的服务器，再 set 让那个域名经它出去；别让主人自己去找设置。

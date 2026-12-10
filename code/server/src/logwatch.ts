@@ -158,7 +158,7 @@ function handleHits(w: Workspace, l: ProjectLog, sv: Server, hits: Hit[]): Issue
     const i = rec.issue
     if (l.env === '测试') continue // 测试环境只记
     // 提醒主人：新的严重问题、修好又出现的（等级跟问题走）
-    if ((rec.isNew && lv === 'critical') || rec.reopened) notifySafe({ type: rec.reopened ? 'issue.reopen' : 'issue.new', level: lv === 'critical' ? 'critical' : 'high', key: `issue:${i.id}`, title: `${rec.reopened ? '又出现了' : '线上新问题'}：${i.title}`, body: `${w.name} · ${sv.name} · ${l.path}`, route: `issue/${i.id}`, project: w.id })
+    if ((rec.isNew && lv === 'critical') || rec.reopened) notifySafe({ type: rec.reopened ? 'issue.reopen' : 'issue.new', level: lv === 'critical' ? 'critical' : 'high', key: `issue:${i.id}`, title: `【${l.env}】${rec.reopened ? '又出现了' : '新问题'}：${i.title}`, body: `${l.env} · ${w.name} · ${sv.name} · ${l.path}`, route: `issue/${i.id}`, project: w.id })
     if (i.status === 'new') out.push(i)
   }
   return out
@@ -189,17 +189,17 @@ function queueHand(w: Workspace, list: Issue[], wait = 15_000) {
 function handOver(w: Workspace, emp: Employee, list: Issue[]) {
   const uniq = [...new Map(list.map((i) => [i.id, i])).values()].slice(0, 8)
   if (!uniq.length) return
-  for (const i of uniq) issues.markFixing(i.id, emp.id)
+  for (const i of uniq) issues.markChecking(i.id, emp.id) // 自动交过去的只查不改：改不改主人定
   const logs = watchOf(w).logs
-  const where = (i: Issue) => { const l = logs.find((x) => x.id === i.log); const sv = l && get<Server>('servers', l.server); return [sv?.name, l?.path].filter(Boolean).join(' · ') }
+  const where = (i: Issue) => { const l = logs.find((x) => x.id === i.log); const sv = l && get<Server>('servers', l.server); return [l && `【${l.env}】`, sv?.name, l?.path].filter(Boolean).join(' · ') }
   const text = [
-    `【日志扫描】项目「${w.name}」的日志里有 ${uniq.length} 个新问题，交给你：`,
+    `【日志扫描】项目「${w.name}」的日志里有 ${uniq.length} 个新问题，交给你先查（只查不改）：`,
     ...uniq.map((i, n) => [
       `${n + 1}. ${i.title}（问题清单 ${i.id}，${i.severity === 'high' ? '严重' : i.severity === 'mid' ? '错误' : '一般'}）`,
       `   在哪：${where(i)}；出现 ${i.count} 次，第一次 ${new Date(i.first).toLocaleString('zh-CN')}${i.note ? `；${i.note}` : ''}`,
       '```', i.sample.slice(0, 1500), '```',
     ].join('\n')),
-    '先用 log_scan 看前后文和出现频率、对着代码查清原因再改；修好用 issue_update 标 fixed 并写上原因；查下来不用修的（正常现象、外部原因）用 issue_update 写清楚原因、标 known；没把握的用 ask_owner 问主人。动生产照你的审核方式来。',
+    '这次只查，不要改：不改代码、不提交、不动服务器上的文件和配置、不改数据库数据（log_scan 看前后文和出现频率、看代码、只读查库都行）。查清原因、影响范围（哪个环境、影响哪些用户 / 数据），给出建议怎么改（几种方案和风险）。每查完一个用 issue_update status=checked，cause 写原因、note 写建议，它会回到主人的「待处理」，改不改主人定；查下来是正常现象、外部原因的也写清楚。',
   ].join('\n')
   void runner.send(emp.id, text).catch((e) => console.warn('日志扫描交给员工失败：', (e as Error).message))
 }

@@ -12,7 +12,7 @@ import type { Nav } from './nav'
 const KIND: Record<ProjectLog['kind'], string> = { file: '文件', dir: '目录', service: '系统服务', docker: 'docker 容器' }
 const LV: Record<LogRule['level'], { name: string; tone: 'danger' | 'warn' | 'mute' }> = { critical: { name: '严重', tone: 'danger' }, high: { name: '错误', tone: 'warn' }, normal: { name: '一般', tone: 'mute' } }
 const ST: Record<LiveIssue['status'], { name: string; tone: 'danger' | 'warn' | 'ok' | 'mute' | 'info' }> = {
-  new: { name: '新的', tone: 'danger' }, fixing: { name: '员工在处理', tone: 'info' }, fixed: { name: '修好了', tone: 'ok' }, known: { name: '已知', tone: 'mute' }, ignored: { name: '忽略', tone: 'mute' }, later: { name: '以后再说', tone: 'mute' },
+  new: { name: '新的', tone: 'danger' }, fixing: { name: '员工在处理', tone: 'info' }, fixed: { name: '修好了', tone: 'ok' }, known: { name: '已知', tone: 'mute' }, ignored: { name: '忽略', tone: 'mute' }, later: { name: '以后再说', tone: 'mute' }, checking: { name: '员工在查', tone: 'info' },
 }
 const ago = (t?: number) => {
   if (!t) return '还没扫过'
@@ -66,7 +66,7 @@ export function ProjectLogsSection({ w, nav }: { w: Workspace; nav: Nav }) {
   const mine = emps.filter((e) => e.workspace === w.id)
   const others = emps.filter((e) => e.workspace !== w.id)
   const scan = async () => { setScanning(true); const r = await call<{ scanned: number; handed: number; live: number }>('POST', `/api/workspaces/${w.id}/logwatch/scan`, undefined, '扫过了'); setScanning(false); if (r) api<View>('GET', `/api/workspaces/${w.id}/logwatch`).then(setV).catch(() => {}) }
-  const open = v.issues.filter((i) => i.status === 'new' || i.status === 'fixing')
+  const open = v.issues.filter((i) => i.status === 'new' || i.status === 'checking' || i.status === 'fixing')
   return (
     <Section title="日志" right={<span className="pl-head">{lw.logs.length > 0 && <button className="btn ghost sm" disabled={scanning} onClick={scan}>{scanning ? '在扫…' : '现在扫一次'}</button>}<span className={'pl-onoff' + (lw.on ? ' on' : '')}>{lw.on ? '自动扫描开着' : '自动扫描关着'}</span><Toggle label="自动扫描" on={lw.on} onChange={turn} /></span>}>
       {/* 登记了日志但没开：一眼看得出（以前只有一个没字的开关，看不出是关着的） */}

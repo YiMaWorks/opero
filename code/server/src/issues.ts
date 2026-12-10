@@ -81,18 +81,30 @@ export function markFixing(id: string, fixer: string) {
   const i = get<Issue>('issues', id)
   if (i) save({ ...i, status: 'fixing', fixer })
 }
+/** 日志扫描交给员工先查（只查不改，查完回到待处理等主人定） */
+export function markChecking(id: string, fixer: string) {
+  const i = get<Issue>('issues', id)
+  if (i) save({ ...i, status: 'checking', fixer })
+}
 
 /** 严重问题：发卡片让主人决定 */
 function ask(emp: Employee, i: Issue) {
   const card: Card = {
     id: uid('c'), type: 'issue', v: 1, state: 'open', level: 'danger',
-    data: { title: i.title, tag: i.note ?? '新问题', issueId: i.id, rows: [['次数', String(i.count)], ['在哪', place(i)], ...(i.cause ? [['可能原因', i.cause]] : [])], sample: i.sample.slice(0, 600) },
+    data: { title: `${envOf(i) ? `【${envOf(i)}】` : ''}${i.title}`, tag: i.note ?? '新问题', issueId: i.id, rows: [['环境', envOf(i) || '—'], ['次数', String(i.count)], ['在哪', place(i)], ...(i.cause ? [['可能原因', i.cause]] : [])], sample: i.sample.slice(0, 600) },
     actions: [{ id: 'fix', label: '修复', style: 'primary' }, { id: 'known', label: '已知', style: 'default' }, { id: 'ignore', label: '忽略 7 天', style: 'ghost' }],
   }
   empSays(emp.id, { kind: 'card', card }, `新问题：${i.title}`, true, { type: i.note === '修过以后又出现了' ? 'issue.reopen' : 'issue.new', level: 'critical', key: `issue:${i.id}` })
 }
 
-const place = (i: Issue) => [i.server && get<Server>('servers', i.server)?.name, i.workspace && get<Workspace>('workspaces', i.workspace)?.name].filter(Boolean).join(' · ') || '—'
+/** 哪个环境（生产 / 测试 / 开发…）：日志扫到的看登记那条日志标的，不然看服务器的环境标签 */
+export function envOf(i: Issue): string {
+  const w = i.workspace ? get<Workspace>('workspaces', i.workspace) : undefined
+  const l = i.log && w?.logWatch?.logs.find((x) => x.id === i.log)
+  if (l) return l.env
+  return (i.server && get<Server>('servers', i.server)?.env) || ''
+}
+const place = (i: Issue) => [envOf(i) && `【${envOf(i)}】`, i.server && get<Server>('servers', i.server)?.name, i.workspace && get<Workspace>('workspaces', i.workspace)?.name].filter(Boolean).join(' · ') || '—'
 
 /** 谁来修：指定的 > 用这个项目的员工 > 报问题的员工 */
 function fixerOf(i: Issue, want?: string): Employee | undefined {
@@ -107,13 +119,16 @@ function fixerOf(i: Issue, want?: string): Employee | undefined {
 function brief(i: Issue, n?: number): string {
   return [
     `${n ? `${n}. ` : ''}【${KIND_ZH[i.kind ?? 'prod']} · ${SEV_ZH[i.severity]}】${i.title}（待处理 ${i.id}）`,
-    (i.kind ?? 'prod') === 'prod' && `在哪：${place(i)}；出现 ${i.count} 次，最近一次 ${new Date(i.last).toLocaleString('zh-CN')}`,
+    (i.kind ?? 'prod') === 'prod' ? `在哪：${place(i)}；出现 ${i.count} 次，最近一次 ${new Date(i.last).toLocaleString('zh-CN')}` : i.server ? `在哪：${place(i)}` : '',
+    i.cause && i.note?.startsWith('查过了') && `之前查过：${i.note}`,
     i.detail && i.detail.slice(0, 3000),
     i.cause && `可能原因：${i.cause}`,
     i.sample && `样例：\n\`\`\`\n${i.sample.slice(0, 2000)}\n\`\`\``,
   ].filter(Boolean).join('\n')
 }
 const TAIL = '先查清楚再改；做完用 issue_update 把它标成 fixed，note 写一句做了什么；不打算改的写清楚原因问我；没把握的用 ask_owner 问我。'
+/** 先查：只查不改 */
+const CHECK_TAIL = '这次只查，不要改：不改代码、不提交、不动服务器上的文件和配置、不改数据库数据（看日志、看代码、只读查库都行）。查清楚原因、影响范围（哪个环境、影响哪些用户 / 数据），给出建议怎么改（有几种方案就写几种，各自的风险）。查完用 issue_update status=checked，cause 写原因、note 写建议，它会回到待处理等主人决定改不改。'
 
 export function act(id: string, action: string, o: { by: string; fixer?: string; note?: string; days?: number; quiet?: boolean } = { by: '主人' }): Issue {
   const i = get<Issue>('issues', id)
@@ -124,7 +139,13 @@ export function act(id: string, action: string, o: { by: string; fixer?: string;
     if (!f) throw new Error(i.reporter === 'web' ? '这是网页自己报的错：在下面「谁来修」里挑一个员工（一般是做网页的那个）' : '没有员工能修：先建一个用这个项目的员工，或者在「谁来修」里挑一个')
     next = { ...next, status: 'fixing', fixer: f.id, ignoreUntil: undefined }
     if (!o.quiet) runner.send(f.id, [`处理这一条待处理：`, brief(i), o.note && `主人说：${o.note}`, TAIL].filter(Boolean).join('\n\n'))
-  } else if (action === 'known') next = { ...next, status: 'known' }
+  } else if (action === 'check') {
+    const f = fixerOf(i, o.fixer)
+    if (!f) throw new Error('没有员工能查：先建一个用这个项目的员工，或者在「交给谁」里挑一个')
+    next = { ...next, status: 'checking', fixer: f.id, ignoreUntil: undefined }
+    if (!o.quiet) runner.send(f.id, [`先查这一条待处理（只查不改）：`, brief(i), o.note && `主人说：${o.note}`, CHECK_TAIL].filter(Boolean).join('\n\n'))
+  } else if (action === 'checked') next = { ...next, status: 'new', note: `查过了：${(o.note ?? '').slice(0, 480) || '原因见上'}` }
+  else if (action === 'known') next = { ...next, status: 'known' }
   else if (action === 'ignore') next = { ...next, status: 'ignored', ignoreUntil: Date.now() + 7 * 86400_000 }
   else if (action === 'drop') next = { ...next, status: 'ignored', ignoreUntil: undefined } // 不用修：同样的问题以后不再回来
   else if (action === 'later') next = { ...next, status: 'later', ignoreUntil: Date.now() + Math.max(1, Math.min(Number(o.days) || 7, 365)) * 86400_000 }
@@ -138,13 +159,13 @@ export function act(id: string, action: string, o: { by: string; fixer?: string;
   if (action !== 'reopen') notifySafe({ type: 'issue.new', key: `issue:${i.id}`, title: i.title, silent: true })
   return save(next)
 }
-const ACT_ZH: Record<string, string> = { fix: '交给员工去修了', known: '标成已知', ignore: '忽略 7 天', drop: '标成不用修', later: '放到以后再说', fixed: '标成已修好' }
+const ACT_ZH: Record<string, string> = { check: '交给员工先查了', checked: '查过了，等你决定', fix: '交给员工去修了', known: '标成已知', ignore: '忽略 7 天', drop: '标成不用修', later: '放到以后再说', fixed: '标成已修好' }
 
 /** 一次处理好几条：交给员工的按员工合成一条消息（不然一条一条发过去，员工一轮只看得到第一条） */
 export function batch(ids: string[], action: string, o: { by: string; fixer?: string; note?: string; days?: number }): { done: number; sent: string[] } {
   const items = ids.map((id) => get<Issue>('issues', id)).filter((x): x is Issue => !!x)
   if (!items.length) throw new Error('没选中要处理的')
-  if (action !== 'fix') { for (const i of items) act(i.id, action, o); return { done: items.length, sent: [] } }
+  if (action !== 'fix' && action !== 'check') { for (const i of items) act(i.id, action, o); return { done: items.length, sent: [] } }
   const by = new Map<string, Issue[]>()
   for (const i of items) {
     const f = fixerOf(i, o.fixer)
@@ -152,8 +173,8 @@ export function batch(ids: string[], action: string, o: { by: string; fixer?: st
     by.set(f.id, [...(by.get(f.id) ?? []), i])
   }
   for (const [fid, list] of by) {
-    for (const i of list) act(i.id, 'fix', { ...o, fixer: fid, quiet: true })
-    runner.send(fid, [`处理这 ${list.length} 条待处理（一条一条来，每做完一条就标一条）：`, ...list.map((i, k) => brief(i, k + 1)), o.note && `主人说：${o.note}`, TAIL].filter(Boolean).join('\n\n'))
+    for (const i of list) act(i.id, action, { ...o, fixer: fid, quiet: true })
+    runner.send(fid, [action === 'check' ? `先查这 ${list.length} 条待处理（只查不改，一条一条来，每查完一条就标一条）：` : `处理这 ${list.length} 条待处理（一条一条来，每做完一条就标一条）：`, ...list.map((i, k) => brief(i, k + 1)), o.note && `主人说：${o.note}`, action === 'check' ? CHECK_TAIL : TAIL].filter(Boolean).join('\n\n'))
   }
   return { done: items.length, sent: [...by.keys()].map((id) => get<Employee>('employees', id)?.name ?? id) }
 }
@@ -170,8 +191,10 @@ export function update(emp: Employee, a: { id?: string; status?: string; cause?:
   const i = get<Issue>('issues', String(a.id ?? ''))
   if (!i) throw new Error('没有这个问题（用 issue_list 看）')
   if (a.cause) save({ ...i, cause: String(a.cause).slice(0, 1000) })
+  // 先查的查完了：status=checked（或者在查的只给了原因）→ 回到待处理，带着原因和建议等主人定
+  if (a.status === 'checked' || (i.status === 'checking' && a.cause && !a.status)) return act(i.id, 'checked', { by: emp.name, note: a.note })
   if (a.status && a.status !== i.status) return act(i.id, a.status === 'new' ? 'reopen' : String(a.status), { by: emp.name, note: a.note })
   return a.note ? save({ ...get<Issue>('issues', i.id)!, note: String(a.note).slice(0, 500) }) : get<Issue>('issues', i.id)!
 }
 
-export const summary = (i: Issue) => ({ id: i.id, kind: i.kind ?? 'prod', title: i.title, status: i.status, severity: i.severity, count: i.count, where: place(i), last: new Date(i.last).toLocaleString('zh-CN'), detail: i.detail?.slice(0, 300), cause: i.cause, note: i.note, ...(i.status === 'later' && i.ignoreUntil ? { until: new Date(i.ignoreUntil).toLocaleString('zh-CN') } : {}) })
+export const summary = (i: Issue) => ({ id: i.id, kind: i.kind ?? 'prod', env: envOf(i) || undefined, title: i.title, status: i.status, severity: i.severity, count: i.count, where: place(i), last: new Date(i.last).toLocaleString('zh-CN'), detail: i.detail?.slice(0, 300), cause: i.cause, note: i.note, ...(i.status === 'later' && i.ignoreUntil ? { until: new Date(i.ignoreUntil).toLocaleString('zh-CN') } : {}) })

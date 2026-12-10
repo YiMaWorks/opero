@@ -120,7 +120,7 @@ function bootstrap(c: Ctx) {
     workspaces: all<Workspace>('workspaces'),
     queue: all<queue.QItem>('queue'),
     // 还开着的（待处理、在修、以后再说）全给，处理过的给最近的
-    issues: (() => { const l = issues.list(); const open = l.filter((i) => ['new', 'fixing', 'later'].includes(i.status)); return [...open, ...l.filter((i) => !open.includes(i)).slice(0, 300)] })(),
+    issues: (() => { const l = issues.list(); const open = l.filter((i) => ['new', 'checking', 'fixing', 'later'].includes(i.status)); return [...open, ...l.filter((i) => !open.includes(i)).slice(0, 300)] })(),
     releases: releases.list({ limit: 100 }),
     packages: packages.list().map(packages.pub),
     domains: all<dns.Domain>('domains'),

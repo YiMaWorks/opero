@@ -45,3 +45,17 @@ test('以后再说：有到期时间；一次处理好几条', () => {
   assert.equal(get<any>('issues', b.id).status, 'ignored')
   assert.throws(() => is.batch([], 'drop', { by: '主人' }), /没选中/)
 })
+
+test('先查：在查 → 员工 checked 带原因和建议 → 回到待处理；环境按登记的日志 / 服务器', () => {
+  put('servers', { id: 's9', name: 'aws-prod', env: '生产' } as any)
+  put('workspaces', { id: 'w3', name: 'pay', logWatch: { on: true, logs: [{ id: 'lg1', server: 's9', kind: 'file', path: '/x.log', env: '生产' }], rules: [], levelRule: true, ignores: [] } } as any)
+  const r = is.recordLog({ key: 'log:w3:x', title: 'Duplicate entry', severity: 'mid', server: 's9', workspace: 'w3', log: 'lg1', sample: 'x', count: 1 })
+  assert.equal(is.envOf(r.issue), '生产')
+  assert.equal(is.envOf(is.report(emp, { title: '某个问题', kind: 'bug', workspace: 'w1', server: 's9' }).issue), '生产')
+  is.markChecking(r.issue.id, 'e1')
+  assert.equal(get<any>('issues', r.issue.id).status, 'checking')
+  const back = is.update({ id: 'e1', name: '小明' } as any, { id: r.issue.id, status: 'checked', cause: '唯一键冲突：重复同步', note: '建议加幂等判断' })
+  assert.equal(back.status, 'new')
+  assert.equal(back.cause, '唯一键冲突：重复同步')
+  assert.match(back.note ?? '', /^查过了：建议加幂等判断/)
+})

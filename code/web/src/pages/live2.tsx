@@ -129,7 +129,7 @@ export function LiveHistoryPage({ params, nav }: PageProps) {
 
 // ======================= 问题清单 =======================
 const ST: Record<LiveIssue['status'], { label: string; tone: 'danger' | 'warn' | 'ok' | 'mute' | 'primary' }> = {
-  new: { label: '新问题', tone: 'danger' }, fixing: { label: '在修', tone: 'primary' }, fixed: { label: '已修', tone: 'ok' }, known: { label: '已知', tone: 'mute' }, ignored: { label: '忽略中', tone: 'mute' }, later: { label: '以后再说', tone: 'mute' },
+  new: { label: '新问题', tone: 'danger' }, fixing: { label: '在修', tone: 'primary' }, fixed: { label: '已修', tone: 'ok' }, known: { label: '已知', tone: 'mute' }, ignored: { label: '忽略中', tone: 'mute' }, later: { label: '以后再说', tone: 'mute' }, checking: { label: '在查', tone: 'primary' },
 }
 const SEV: Record<LiveIssue['severity'], string> = { high: '严重', mid: '一般', low: '轻微' }
 const ago = (ts: number) => { const m = Math.round((Date.now() - ts) / 60000); return m < 1 ? '刚刚' : m < 60 ? `${m} 分钟前` : m < 1440 ? `${Math.round(m / 60)} 小时前` : `${Math.round(m / 1440)} 天前` }

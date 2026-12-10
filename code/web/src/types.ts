@@ -248,10 +248,12 @@ export interface LiveIssue {
   /** 项目「待处理」的类别：prod 线上问题（没写 = 它）/ bug 代码问题 / idea 优化建议 / decide 要你定 / todo 没做完 */
   kind?: 'prod' | 'bug' | 'idea' | 'decide' | 'todo'
   detail?: string
+  /** 日志扫描扫到的：哪条登记的日志（看它的环境） */
+  log?: string
   server?: string
   workspace?: string
   severity: 'high' | 'mid' | 'low'
-  status: 'new' | 'fixing' | 'fixed' | 'known' | 'ignored' | 'later'
+  status: 'new' | 'checking' | 'fixing' | 'fixed' | 'known' | 'ignored' | 'later'
   count: number
   first: number
   last: number
