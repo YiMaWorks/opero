@@ -59,3 +59,19 @@ test('先查：在查 → 员工 checked 带原因和建议 → 回到待处理�
   assert.equal(back.cause, '唯一键冲突：重复同步')
   assert.match(back.note ?? '', /^查过了：建议加幂等判断/)
 })
+
+test('同一个错误、网址 / 路径不一样：算同一个；以前记成好几条的能合起来（处理过的不动）', async () => {
+  const { fingerprint } = await import('./logparse.ts')
+  const a = '2026-12-10 01:02:03 ERROR 1 --- [http-nio-8081-exec-2768] m.a.ExternalService : Illegal character in path at index 45: https://x.com/api/a b?id=1'
+  const b = '2026-12-10 02:00:00 ERROR 1 --- [http-nio-8081-exec-12] m.a.ExternalService : Illegal character in path at index 51: https://x.com/api/other thing'
+  assert.equal(fingerprint(a), fingerprint(b))
+  assert.notEqual(fingerprint(a), fingerprint('ERROR 1 --- [main] m.a.Other : boom'))
+  const mk = (id: string, st: string, sample: string, n: number) => put('issues', { id, title: 't', key: `log:w9:old-${id}`, severity: 'mid', status: st, count: n, first: n, last: n, workspace: 'w9', sample, log: 'l' } as any)
+  mk('d1', 'new', a, 3); mk('d2', 'new', b, 2); mk('d3', 'fixed', a, 1); mk('d4', 'new', 'ERROR other thing', 1)
+  assert.equal(is.mergeDupes(), 2, 'd1、d2 并进处理过的 d3')
+  assert.equal(get<any>('issues', 'd1'), undefined)
+  const keep = get<any>('issues', 'd3')
+  assert.equal(keep.count, 6)
+  assert.equal(keep.status, 'fixed')
+  assert.ok(get<any>('issues', 'd4'), '别的问题不动')
+})

@@ -2,11 +2,12 @@
 //   线上问题（kind 没写 = prod）：日志扫描 / 员工巡检记的；新出现的严重问题发一张卡片给主人：修复 / 已知 / 忽略 7 天。
 //   别的（bug 代码里的问题 / idea 优化建议 / decide 要主人定的 / todo 没做完的）：员工用 issue_report 记（可以一次好几条），
 //   不发卡片，在会话右下角「待处理」里看。主人：交给员工修（好几条合成一条消息）/ 以后再说（到时间回来）/ 不用修（同样的不再进来）。
-import { all, db, get, put, uid } from './db.ts'
+import { all, db, del, get, kvGet, kvSet, put, uid } from './db.ts'
 import { emit } from './bus.ts'
 import { audit, empSays, patchMsg } from './chat.ts'
 import * as runner from './runner.ts'
 import { notifySafe } from './notifyhub.ts'
+import { fingerprint } from './logparse.ts'
 import type { Card, Employee, Issue, Message, Server, Workspace } from './types.ts'
 
 const save = (i: Issue) => { put('issues', i); emit({ t: 'put', coll: 'issues', item: i }); return i }
@@ -24,6 +25,29 @@ function again(old: Issue, now: number): Partial<Issue> {
 export function list(o: { status?: string; workspace?: string; kind?: string } = {}): Issue[] {
   return all<Issue>('issues').filter((i) => (!o.status || i.status === o.status) && (!o.workspace || i.workspace === o.workspace) && (!o.kind || (i.kind ?? 'prod') === o.kind)).sort((a, b) => b.last - a.last)
 }
+
+/** 日志扫到的、同一个问题被记成好几条的（以前网址、路径不同就算新问题）：按新的指纹合起来。
+ *  只合「待处理」里还没人动过的（new）：次数加起来、时间取最早 / 最近，并进同一个项目里同指纹的那条（有人处理过的优先当留下的那条）；
+ *  已经处理过的不动。返回合掉了几条 */
+export function mergeDupes(): number {
+  const groups = new Map<string, Issue[]>()
+  for (const i of all<Issue>('issues')) {
+    if (!i.key.startsWith('log:') || !i.workspace || !i.sample) continue
+    const k = `log:${i.workspace}:${fingerprint(i.sample.split('\n')[0])}`
+    groups.set(k, [...(groups.get(k) ?? []), i])
+  }
+  let n = 0
+  for (const [k, list] of groups) {
+    const keep = list.find((i) => i.status !== 'new') ?? [...list].sort((a, b) => a.first - b.first)[0]
+    const dupes = list.filter((i) => i.id !== keep.id && i.status === 'new')
+    if (!dupes.length && keep.key === k) continue
+    save({ ...keep, key: k, count: keep.count + dupes.reduce((a, i) => a + i.count, 0), first: Math.min(keep.first, ...dupes.map((i) => i.first)), last: Math.max(keep.last, ...dupes.map((i) => i.last)) })
+    for (const d of dupes) { del('issues', d.id); emit({ t: 'del', coll: 'issues', id: d.id }); n++ }
+  }
+  return n
+}
+// 升级后合一次（指纹算法改过就加版本号）
+if (kvGet<number>('issueFp', 0) < 2) { try { const n = mergeDupes(); if (n) console.log(`待处理：合并了 ${n} 条重复的日志问题`) } catch (e) { console.warn('合并重复的日志问题失败：', (e as Error).message) } kvSet('issueFp', 2) }
 
 // 「以后再说」到时间了：回到待处理
 setInterval(() => {

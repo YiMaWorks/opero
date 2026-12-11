@@ -136,7 +136,7 @@ export function parseOut(out: string, tag: string, st: LogState): { chunks: Chun
 
 // 认问题（级别、合并堆栈、指纹、规则）在 logparse.ts：Agent 也用同一份
 export { levelOf, normalize, records, scanText, type Hit } from './logparse.ts'
-import { scanText, type Hit, type Level } from './logparse.ts'
+import { fingerprint, scanText, type Hit, type Level } from './logparse.ts'
 import { Tailer, type TailLog, type TailOut } from './logtail.ts'
 
 // ---------- 谁来读：装了 Agent 的那台 Agent 实时读；Opero 这台（没装 Agent）Opero 自己实时读；只用 SSH 的每分钟去读一次 ----------
@@ -154,7 +154,9 @@ function handleHits(w: Workspace, l: ProjectLog, sv: Server, hits: Hit[]): Issue
   const out: Issue[] = []
   for (const h of hits) {
     const lv = (['critical', 'high', 'normal'] as const).includes(h.level as Level) ? h.level as Level : 'high'
-    const rec = issues.recordLog({ key: `log:${w.id}:${h.fp}`, title: String(h.title).slice(0, 120), severity: SEV[lv], server: sv.id, workspace: w.id, log: l.id, sample: String(h.sample ?? '').slice(0, 4000), count: Math.max(1, Math.min(1e6, Number(h.count) || 1)) })
+    // 指纹在这边按样例第一行重算（老的 Agent 算法旧，按它的算会把同一个问题记成好几条）
+    const fp = h.sample ? fingerprint(String(h.sample).split('\n')[0], h.rule) : h.fp
+    const rec = issues.recordLog({ key: `log:${w.id}:${fp}`, title: String(h.title).slice(0, 120), severity: SEV[lv], server: sv.id, workspace: w.id, log: l.id, sample: String(h.sample ?? '').slice(0, 4000), count: Math.max(1, Math.min(1e6, Number(h.count) || 1)) })
     const i = rec.issue
     if (l.env === '测试') continue // 测试环境只记
     // 提醒主人：新的严重问题、修好又出现的（等级跟问题走）

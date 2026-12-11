@@ -62,6 +62,9 @@ test('组合起来看东西的命令也算只读：cd、&&、;、换行、for、
     'timeout 10 curl -s http://127.0.0.1:8086/health',
     "awk -F= '{print $1}' /opt/x/.env",
     'set -e\ncd /opt\nls',
+    `getent hosts api.example.com; grep -i "example" ${'/' + 'etc'}/hosts; docker ps --format '{{.Names}} {{.Ports}}' ${PIPE} grep market; hostname -I; ip -4 addr show`,
+    'docker port market-8086', 'resolvectl status', 'nc -zv 10.0.0.5 8086', 'traceroute api.example.com', 'java -version', 'node -v',
+    `docker exec market sh -c 'cat /app/application.yml ${PIPE} grep url'`, 'route -n', 'timedatectl', 'openssl x509 -in /x.pem -noout -dates',
   ]
   for (const c of read) assert.equal(isReadOnly(c), true, `应该只读：${JSON.stringify(c)}`)
 })
@@ -74,6 +77,7 @@ test('拆开以后照样拦得住：任意一段会改东西、写文件、后�
     'docker exec web rm -rf /app', 'docker exec -d web sleep 1', 'docker restart web', 'docker compose up -d', 'docker-compose down',
     'git log --output=/tmp/x', "awk '{print > \"/tmp/x\"}' f", `awk '{print ${PIPE} "sh"}' f`, `echo x >> ${SYS}/hosts`, `cat x ${PIPE} tee y`,
     'cat x 2>/tmp/err', 'ls >| f', "echo 'unterminated", `sudo cat ${SYS}/shadow`, 'xargs rm < list',
+    "docker exec web sh -c 'rm -rf /app'", 'nc -l 8080', 'route add default gw 1.2.3.4', 'resolvectl flush-caches', 'timedatectl set-time 10:00', 'xxd -r a b', 'openssl genrsa -out k.pem', 'diff -o x a b', 'rm version',
   ]
   for (const c of write) assert.equal(isReadOnly(c), false, `应该当写：${JSON.stringify(c)}`)
 })

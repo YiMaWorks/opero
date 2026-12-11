@@ -57,6 +57,10 @@ export function normalize(first: string): string {
   return first
     .replace(/^\S*\d{2}[:\-/]\d{2}\S*(\s+\S*\d{2}:\d{2}\S*)?\s*/, '')
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '#')
+    // 每次都不一样的：网址、文件 / 接口路径、长的随机串（令牌、单号）——不算进「是不是同一个问题」
+    .replace(/[a-z][\w+.-]*:\/\/.*$/i, '#url') // 网址到行尾都不算（「Illegal character in path」这种网址里本身就带空格）
+    .replace(/(^|[\s=:(,])\/[\w.\-/%~@+]+/g, '$1#path')
+    .replace(/\b[\w-]{24,}\b/g, '#')
     .replace(/\b\d{1,3}(\.\d{1,3}){3}(:\d+)?\b/g, '#')
     .replace(/\b(0x)?[0-9a-f]{8,}\b/gi, '#')
     .replace(/(["'`]).*?\1/g, '#')
@@ -65,6 +69,9 @@ export function normalize(first: string): string {
     .trim()
     .slice(0, 300)
 }
+
+/** 同一个问题的指纹：规则名 + 去掉编号、时间、网址这些会变的部分后的第一行 */
+export const fingerprint = (first: string, rule?: string) => crypto.createHash('sha1').update(`${rule ?? ''}|${normalize(first)}`).digest('hex').slice(0, 16)
 
 export interface Hit { fp: string; title: string; level: Level; sample: string; count: number; rule?: string }
 /** 一段新内容 → 按指纹合并的问题 */
@@ -88,7 +95,7 @@ export function scanText(text: string, w: Rules): Hit[] {
     if (!level) continue
     const first = rec.split('\n')[0]
     const norm = normalize(first)
-    const fp = crypto.createHash('sha1').update(`${rule ?? ''}|${norm}`).digest('hex').slice(0, 16)
+    const fp = fingerprint(first, rule)
     const cur = by.get(fp)
     if (cur) { cur.count++; if (RANK[level] > RANK[cur.level]) cur.level = level; continue }
     // 标题：去掉开头的时间戳；MyBatis 这类「### Cause: …」去掉前面的 #，看着像句话

@@ -98,13 +98,22 @@ export function TodosPage({ params, nav }: PageProps) {
             </div>
           )}
         </div>
+        {/* 批量：全选（当前这一页筛出来的）→ 一起先查 / 修 / 以后再说 / 不用修 / 已处理 */}
+        {canPick && list.length > 1 && (
+          <label className="todo-all">
+            <input type="checkbox" checked={list.every((i) => sel.includes(i.id))} ref={(el) => { if (el) el.indeterminate = sel.length > 0 && !list.every((i) => sel.includes(i.id)) }}
+              onChange={(e) => setSel(e.target.checked ? list.map((i) => i.id) : [])} />
+            <span>{sel.length ? `已选 ${sel.length} 条` : `全选（${list.length} 条${kind ? `「${KIND[kind].label}」` : ''}）`}</span>
+          </label>
+        )}
         {sel.length > 0 && (
           <div className="todo-batch">
-            <b>{`已选 ${sel.length} 条`}</b>
+            <b>{`已选 ${sel.length} 条，一起：`}</b>
             {giveBox(sel)}
             <div className="row-actions">
-              <button className="btn ghost sm" disabled={busy} onClick={() => later(sel, 7)}>以后再说</button>
+              <button className="btn ghost sm" disabled={busy} onClick={() => later(sel, 7)}>7 天后再说</button>
               <button className="btn ghost sm" disabled={busy} onClick={() => drop(sel)}>不用修</button>
+              <button className="btn ghost sm" disabled={busy} onClick={() => act(sel, 'fixed', {}, `${sel.length} 条标成已处理`)}>已经处理了</button>
               <button className="btn ghost sm" onClick={() => setSel([])}>取消选择</button>
             </div>
           </div>

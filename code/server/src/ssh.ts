@@ -171,7 +171,7 @@ export function startHealthLoop() {
 // ---------- 只读命令判断（认不出的一律当写） ----------
 // 只读的才不用确认，所以宁可错当成写：白名单里的命令，再按子命令 / 参数排除会改东西的用法。
 // （env 不在名单里：env 后面能跟任意命令；换行、分号、&、反引号、$()、重定向一律当写）
-const RO = /^(docker-compose|cat|head|tail|less|grep|egrep|zgrep|zcat|ls|ll|df|du|free|uptime|uname|whoami|id|hostname|date|ps|top|pgrep|ss|netstat|lsof|ip|ifconfig|ping|dig|nslookup|curl|wget|journalctl|systemctl|docker|nginx|stat|file|wc|sort|uniq|awk|sed|cut|tr|find|which|printenv|echo|pwd|nproc|lscpu|lsblk|mount|vmstat|iostat|dmesg|last|w|who|git|tree|md5sum|sha256sum|jq|crontab|kubectl)\b/
+const RO = /^(docker-compose|getent|host|resolvectl|traceroute|tracepath|mtr|arp|route|nc|timedatectl|hostnamectl|lsb_release|arch|getconf|locale|whereis|type|diff|cmp|comm|column|nl|tac|rev|strings|od|xxd|base64|sha1sum|sha512sum|cksum|xzcat|bzcat|zless|realpath|readlink|basename|dirname|openssl|cat|head|tail|less|grep|egrep|zgrep|zcat|ls|ll|df|du|free|uptime|uname|whoami|id|hostname|date|ps|top|pgrep|ss|netstat|lsof|ip|ifconfig|ping|dig|nslookup|curl|wget|journalctl|systemctl|docker|nginx|stat|file|wc|sort|uniq|awk|sed|cut|tr|find|which|printenv|echo|pwd|nproc|lscpu|lsblk|mount|vmstat|iostat|dmesg|last|w|who|git|tree|md5sum|sha256sum|jq|crontab|kubectl)\b/
 const WRITE_SUB: [RegExp, RegExp][] = [
   [/^systemctl\b/, /^systemctl\s+(status|is-active|is-enabled|is-failed|list-units|list-timers|list-unit-files|show|cat)\b/],
   [/^docker\b/, /^docker\s+(ps|logs|images|inspect|stats(?=.*--no-stream)|top|version|info|port|diff|history|(container|image|network|volume)\s+(ls|inspect|logs|port|top|diff|history)|compose\s+((-f|--file|-p|--project-name|--project-directory|--env-file)\s+\S+\s+)*(ps|config|logs|ls|images|top|version|port))\b/],
@@ -201,6 +201,15 @@ const WRITE_SUB: [RegExp, RegExp][] = [
   [/^journalctl\b/, /^journalctl(?!.*--(vacuum-\w+|rotate|flush|sync|relinquish-var|setup-keys|update-catalog))/],
   [/^ss\b/, /^ss(?!.*\s(-[a-zA-Z]*K\b|--kill\b))/],
   [/^top\b/, /^top\s+.*-b\b/],
+  // 网络 / 系统查询：只认看的用法
+  [/^nc\b/, /^nc\s+(-[a-zA-Z]*z[a-zA-Z]*\s+)/],
+  [/^route\b/, /^route(\s+-[ne]+)*\s*$/],
+  [/^resolvectl\b/, /^resolvectl(\s+(status|query|dns|domain|statistics)\b.*)?$/],
+  [/^(timedatectl|hostnamectl)\b/, /^(timedatectl|hostnamectl)(\s+(status|show|list-timezones))?\s*$/],
+  [/^mtr\b/, /^mtr\s+.*(--report|-[a-zA-Z]*r)\b/],
+  [/^xxd\b/, /^xxd(?!.*\s-[a-zA-Z]*r)/],
+  [/^openssl\b/, /^openssl\s+(version|x509\s+.*-noout|s_client\b(?=.*<\s*\/dev\/null|.*-servername))/],
+  [/^diff\b/, /^diff(?!.*\s(-[a-zA-Z]*o\b|--output))/],
 ]
 /** 只读的命令直接跑；不是的返回哪一段认不出（给确认卡片上说清楚）。
  *  组合命令（; && || | 换行、for / if / while、cd、变量赋值、$(…)）拆开一段段看，每段都得是只读的；
@@ -300,6 +309,11 @@ function segWhy(raw: string, depth: number): string {
   // timeout 10 cmd / nice cmd：看后面的
   const t = /^(timeout(\s+-\S+)*\s+\d+[smh]?|nice(\s+-n\s*-?\d+)?)\s+/.exec(p)
   if (t) return segWhy(p.slice(t[0].length), depth)
+  // sh -c '…' / bash -c "…"：看引号里的那条
+  const shc = /^(?:ba|z|da)?sh\s+(?:-[a-z]+\s+)*-c\s+(['"])([\s\S]*)\1\s*$/.exec(p)
+  if (shc) return writeWhy(shc[2], depth + 1)
+  // 问版本：java -version、node -v、python3 --version、nginx -V…
+  if (/^[\w.+-]+\s+(-v|-V|--version|-version)\s*$/.test(p)) return '' // 只认横杠的（「rm version」这种是删文件）
   // docker exec [选项] 容器 命令：看容器里跑的那条
   const dx = /^docker\s+(container\s+)?exec\s+((?:-(?:-user|-workdir|-env|u|w|e)\s+\S+\s+|-[ditT]+\s+|--(?:interactive|tty|detach)\s+)*)(\S+)\s+(.+)$/.exec(p)
   if (dx) return /\s-[a-zA-Z]*d|--detach/.test(` ${dx[2]}`) ? 'docker exec -d（放到后台）' : writeWhy(dx[4], depth + 1)

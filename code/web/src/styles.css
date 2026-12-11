@@ -2222,3 +2222,5 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .pl-onoff { font-size: 12.5px; color: var(--faint); margin-right: 6px; }
 .pl-onoff.on { color: var(--ok, #12B76A); }
 .pl-off { margin: 8px 12px; padding: 8px 12px; border-radius: 8px; background: var(--warn-soft, rgba(247, 144, 9, .12)); color: var(--warn); font-size: 12.5px; }
+.todo-all { display: flex; align-items: center; gap: 8px; padding: 2px 16px 8px 24px; font-size: 13px; color: var(--sub); cursor: pointer; }
+.todo-batch { position: sticky; top: 0; z-index: 2; }
