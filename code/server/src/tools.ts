@@ -333,6 +333,8 @@ export async function confirmCard(run: Run, emp: Employee, o: { title: string; d
   syncWaiting(run.sid)
   if (a.action === 'timeout' || a.action === 'cancel') throw new StillWaiting(o.title)
   const yes = a.action === 'allow'
+  // 主人在卡片上补了一句（「不行，先备份」「可以，但只改测试的」）：插话交给员工
+  if (a.answer?.trim() && (a.action === 'allow' || a.action === 'deny')) void runner.send(emp.id, `主人对「${o.title}」${yes ? '同意了' : '没同意'}，还说：${a.answer.trim()}`).catch(() => {})
   audit({ via: emp.name, action: 'confirm', target: `${o.title} · ${o.detail.slice(0, 80)}`, level: o.danger ? '危险' : '写', result: yes ? '成功' : '拒绝', how: yes ? (a.verified ? '本人验证后同意' : '本人点「同意」') : a.action === 'deny' ? '本人点「不行」' : '没人点 / 已停下' })
   return yes
 }
@@ -346,7 +348,9 @@ async function askOwner(run: Run, emp: Employee, a: { question?: string; options
   syncWaiting(run.sid)
   if (r.action === 'later') return ok('主人点了「以后再说」：先不决定。不要等、也不要马上再问；不依赖这个决定的先做，做不了就停下说清楚卡在哪')
   if (r.action === 'timeout' || r.action === 'cancel') throw new StillWaiting(String(card.data.title ?? ''))
-  return r.action === 'ok' && r.answer ? ok(`主人选了：${r.answer}`) : fail('主人没选')
+  if (r.action !== 'ok' || !r.answer) return fail('主人没选')
+  // 主人没选给的选项、自己写了：原话给员工
+  return ok(options.includes(r.answer) ? `主人选了：${r.answer}` : `主人没选你给的选项，自己写了：${r.answer}\n照这个来；不清楚的再问。`)
 }
 
 function sendCard(emp: Employee, a: { title?: string; tag?: string; rows?: string[][]; buttons?: string[] }): ToolResult {

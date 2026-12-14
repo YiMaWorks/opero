@@ -88,6 +88,17 @@ export function ImageViewer({ list, start, onClose, onForward }: { list: Message
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   }, [list.length])
+  // 显示多大按图片真实的像素算（解码出来的宽高），不按浏览器给的「固有尺寸」：
+  //   有的图（设计稿导出、带高分辨率信息的）浏览器会按 DPI 缩成很小，下载下来却是正常大小。铺满看图区域，最多 1:1 不放大
+  const [px, setPx] = useState<{ w: number; h: number } | null>(null)
+  const href = f ? fileHref(f) : ''
+  useEffect(() => {
+    setPx(null)
+    if (!href || typeof createImageBitmap !== 'function') return
+    let off = false
+    fetch(href).then((r) => r.blob()).then((b) => createImageBitmap(b)).then((bm) => { if (!off) setPx({ w: bm.width, h: bm.height }); bm.close() }).catch(() => {})
+    return () => { off = true }
+  }, [href])
   if (!m || !f) return null
   return (
     <div className="iv" role="dialog" aria-label={f.name} onClick={onClose}
@@ -99,7 +110,8 @@ export function ImageViewer({ list, start, onClose, onForward }: { list: Message
       </div>
       <div className="iv-stage">
         {i > 0 && <button type="button" className="iv-nav l" aria-label="上一张" onClick={(e) => { e.stopPropagation(); go(-1) }}><ChevronLeft size={26} /></button>}
-        <img key={m.id} src={fileHref(f)} alt={f.name} onClick={(e) => e.stopPropagation()} />
+        <img key={m.id} src={href} alt={f.name} onClick={(e) => e.stopPropagation()}
+          style={px ? { width: `min(${px.w}px, 100%)`, height: 'auto', aspectRatio: `${px.w} / ${px.h}` } : undefined} />
         {i < list.length - 1 && <button type="button" className="iv-nav r" aria-label="下一张" onClick={(e) => { e.stopPropagation(); go(1) }}><ChevronRight size={26} /></button>}
       </div>
       <div className="iv-bar" onClick={(e) => e.stopPropagation()}>

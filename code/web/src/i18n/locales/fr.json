@@ -5866,5 +5866,21 @@
 "全选（{0} 条{1}）":"Tout sélectionner ({0}{1})",
 "合并重复的日志问题失败：":"Échec de la fusion des problèmes de journal en double :",
 "已选 {0} 条，一起：":"{0} sélectionnés, en une fois :",
-"待处理：合并了 {0} 条重复的日志问题":"À traiter : {0} problèmes de journal en double fusionnés"
+"待处理：合并了 {0} 条重复的日志问题":"À traiter : {0} problèmes de journal en double fusionnés",
+"{0}：{1}（已告诉员工）":"{0} : {1} (employé informé)",
+"主人对「{0}」{1}，还说：{2}":"Le propriétaire a {1} « {0} » et ajoute : {2}",
+"主人没选你给的选项，自己写了：{0}":"Le propriétaire n’a choisi aucune option et a écrit : {0}",
+"主人还说：{0}":"Le propriétaire a aussi dit : {0}",
+"你写了":"Vous avez écrit",
+"你选了":"Vous avez choisi",
+"同意了":"approuvé",
+"没同意":"refusé",
+"没选你给的选项，自己写了":"n’a choisi aucune option et a écrit",
+"照你写的告诉员工":"Votre texte sera transmis à l’employé",
+"照这个来；不清楚的再问。":"Faites ainsi ; demandez si quelque chose n’est pas clair.",
+"补一句（可以不写）：比如「不行，先备份再做」「可以，但只改测试的」":"Un mot (facultatif) : par ex. « Non, sauvegarde d’abord » ou « OK, mais seulement en test »",
+"选了":"a choisi",
+"都不合适？自己写":"Rien ne convient ? Écrivez le vôtre",
+"（你之前问的「{0}」，那时没等到；主人现在{1}：{2}）按这个接着做。":"(À propos de « {0} », pour lequel vous n’aviez pas attendu : le propriétaire {1} maintenant : {2}) Continuez ainsi.",
+"；你还说：{0}":"; vous avez ajouté : {0}"
 }

@@ -288,6 +288,7 @@ function ConfirmCard({ card, onAction, cls }: { card: Card; onAction: OnAction; 
   const d = card.data
   const open = card.state === 'open'
   const [show, setShow] = useState(false)
+  const [note, setNote] = useState('') // 同意 / 不行之外补一句，跟着交给员工
   const detail = String(d.detail ?? '')
   return (
     <div className={cls}>
@@ -302,32 +303,44 @@ function ConfirmCard({ card, onAction, cls }: { card: Card; onAction: OnAction; 
           {show && <pre className="sql mono confirm-detail" data-no-i18n="">{detail}</pre>}
         </div>
       )}
-      {open ? <Actions card={card} onAction={onAction} /> : <Done card={card} />}
+      {open && <input className="confirm-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="补一句（可以不写）：比如「不行，先备份再做」「可以，但只改测试的」" />}
+      {open ? <Actions card={card} onAction={(c, a) => onAction(c, a, note.trim() ? { answer: note.trim() } : undefined)} /> : <Done card={card} />}
     </div>
   )
 }
 
+/** 选择题：员工给的选项 + 最后一个「自己写」（选项都不合适就自己说，原话交给员工） */
 function AskCard({ card, onAction }: { card: Card; onAction: OnAction }) {
   const d = card.data
+  const opts = d.options as string[]
   const [pick, setPick] = useState<number>(d.recommend ?? 0)
+  const [own, setOwn] = useState('')
   const open = card.state === 'open'
+  const mine = pick === -1
+  const answer = mine ? own.trim() : opts[pick]
   return (
     <div className={'card card-ask k-primary' + (open ? '' : ' is-done')}>
       <Head card={card} title={d.title} />
       <div className="options">
-        {(d.options as string[]).map((o, i) => (
+        {opts.map((o, i) => (
           <button key={o} className={'option' + (pick === i ? ' on' : '')} disabled={!open} onClick={() => setPick(i)}>
             <i className="radio" />{o}
           </button>
         ))}
+        {open && (
+          <div className={'option own' + (mine ? ' on' : '')} onClick={() => setPick(-1)}>
+            <i className="radio" />
+            <textarea rows={mine ? 2 : 1} value={own} placeholder="都不合适？自己写" onFocus={() => setPick(-1)} onChange={(e) => { setOwn(e.target.value); setPick(-1) }} />
+          </div>
+        )}
       </div>
       {open && d.late && <p className="card-late">员工先去做别的了；这张一直有效，你选了 Opero 会告诉它</p>}
       {open ? (
         <div className="card-foot">
-          <span className="sub">AI 推荐的已选好</span>
+          <span className="sub">{mine ? '照你写的告诉员工' : 'AI 推荐的已选好'}</span>
           <div className="card-actions">
             {card.actions.map((a) => (
-              <button key={a.id} className={'btn ' + (a.style ?? 'default')} onClick={() => onAction(card, a, { answer: d.options[pick] })}>
+              <button key={a.id} className={'btn ' + (a.style ?? 'default')} disabled={a.id === 'ok' && !answer} onClick={() => onAction(card, a, { answer })}>
                 {a.label}
               </button>
             ))}

@@ -975,7 +975,7 @@ route('POST', '/api/messages/:id/action', async (c) => {
     return { ok: true, result }
   } else if (runner.isPending(c.params.id)) {
     runner.answerCard(c.params.id, { action: act.id, answer, verified })
-    result = card.type === 'ask' ? `你选了：${answer ?? ''}` : act.id === 'allow' ? `你同意了${verified && act.style === 'danger' ? ' · 已验证本人' : ''}` : '你没同意，员工已经知道了'
+    result = card.type === 'ask' ? `${((card.data.options as string[] | undefined) ?? []).includes(answer ?? '') ? '你选了' : '你写了'}：${answer ?? ''}` : (act.id === 'allow' ? `你同意了${verified && act.style === 'danger' ? ' · 已验证本人' : ''}` : '你没同意，员工已经知道了') + (card.type === 'confirm' && answer?.trim() ? `；你还说：${answer.trim()}` : '')
   } else if (card.data.pr && act.id === 'refresh') {
     // 合并请求：现查状态，卡片留着（不算点过）
     const st = await prs.status(card.data.pr)
@@ -1032,15 +1032,16 @@ function lateAnswer(card: Card, s: Session | undefined, action: string, answer: 
   const title = String(card.data.title ?? '')
   const emp = s?.employee
   if (card.type === 'ask') {
-    if (emp && answer) runner.send(emp, `（你之前问的「${title}」，那时没等到；主人现在选了：${answer}）按这个接着做。`)
-    return `你选了：${answer ?? ''}（已告诉员工）`
+    const opts = (card.data.options as string[] | undefined) ?? []
+    if (emp && answer) runner.send(emp, `（你之前问的「${title}」，那时没等到；主人现在${opts.includes(answer) ? '选了' : '没选你给的选项，自己写了'}：${answer}）按这个接着做。`)
+    return `${opts.includes(answer ?? '') ? '你选了' : '你写了'}：${answer ?? ''}（已告诉员工）`
   }
   const yes = action === 'allow'
   if (yes && emp && card.data.preKey) runner.preApprove(String(card.data.preKey), verified)
-  if (emp) runner.send(emp, yes
+  if (emp) runner.send(emp, (yes
     ? `主人同意了「${title}」（你之前申请的，那时没等到回复）。现在可以去做了：再执行一次就直接放行，不用再问（30 分钟内有效）。`
-    : `主人没同意「${title}」（你之前申请的）。换个办法，或者跟主人说清楚为什么需要。`)
-  return yes ? '你同意了（员工那时没等到，已告诉它：30 分钟内再做就直接放行）' : '你没同意，员工已经知道了'
+    : `主人没同意「${title}」（你之前申请的）。换个办法，或者跟主人说清楚为什么需要。`) + (answer?.trim() ? `\n主人还说：${answer.trim()}` : ''))
+  return (yes ? '你同意了（员工那时没等到，已告诉它：30 分钟内再做就直接放行）' : '你没同意，员工已经知道了') + (answer?.trim() ? `；你还说：${answer.trim()}` : '')
 }
 
 // ---------- 服务器 ----------

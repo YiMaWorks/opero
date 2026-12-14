@@ -5866,5 +5866,21 @@
 "全选（{0} 条{1}）":"Select all ({0}{1})",
 "合并重复的日志问题失败：":"Merging duplicate log issues failed:",
 "已选 {0} 条，一起：":"{0} selected, all at once:",
-"待处理：合并了 {0} 条重复的日志问题":"To-do: merged {0} duplicate log issues"
+"待处理：合并了 {0} 条重复的日志问题":"To-do: merged {0} duplicate log issues",
+"{0}：{1}（已告诉员工）":"{0}: {1} (employee told)",
+"主人对「{0}」{1}，还说：{2}":"Owner {1} “{0}” and added: {2}",
+"主人没选你给的选项，自己写了：{0}":"The owner didn't pick any of your options and wrote: {0}",
+"主人还说：{0}":"The owner also said: {0}",
+"你写了":"You wrote",
+"你选了":"You chose",
+"同意了":"approved",
+"没同意":"declined",
+"没选你给的选项，自己写了":"didn't pick your options and wrote",
+"照你写的告诉员工":"Your words go to the employee",
+"照这个来；不清楚的再问。":"Go with this; ask if anything is unclear.",
+"补一句（可以不写）：比如「不行，先备份再做」「可以，但只改测试的」":"Add a note (optional): e.g. “No, back up first” or “OK, but only on test”",
+"选了":"chose",
+"都不合适？自己写":"None fit? Write your own",
+"（你之前问的「{0}」，那时没等到；主人现在{1}：{2}）按这个接着做。":"(About “{0}” you asked earlier and didn't wait for: the owner now {1}: {2}) Continue with that.",
+"；你还说：{0}":"; you added: {0}"
 }

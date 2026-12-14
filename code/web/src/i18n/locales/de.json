@@ -5866,5 +5866,21 @@
 "全选（{0} 条{1}）":"Alle auswählen ({0}{1})",
 "合并重复的日志问题失败：":"Zusammenführen doppelter Log-Probleme fehlgeschlagen:",
 "已选 {0} 条，一起：":"{0} ausgewählt, alle zusammen:",
-"待处理：合并了 {0} 条重复的日志问题":"Ausstehend: {0} doppelte Log-Probleme zusammengeführt"
+"待处理：合并了 {0} 条重复的日志问题":"Ausstehend: {0} doppelte Log-Probleme zusammengeführt",
+"{0}：{1}（已告诉员工）":"{0}: {1} (Mitarbeiter informiert)",
+"主人对「{0}」{1}，还说：{2}":"Inhaber hat „{0}“ {1} und ergänzt: {2}",
+"主人没选你给的选项，自己写了：{0}":"Der Inhaber hat keine deiner Optionen gewählt und geschrieben: {0}",
+"主人还说：{0}":"Der Inhaber sagte außerdem: {0}",
+"你写了":"Du hast geschrieben",
+"你选了":"Du hast gewählt",
+"同意了":"genehmigt",
+"没同意":"abgelehnt",
+"没选你给的选项，自己写了":"hat keine deiner Optionen gewählt und geschrieben",
+"照你写的告诉员工":"Dein Text geht an den Mitarbeiter",
+"照这个来；不清楚的再问。":"Mach es so; frag nach, wenn etwas unklar ist.",
+"补一句（可以不写）：比如「不行，先备份再做」「可以，但只改测试的」":"Notiz (optional): z. B. „Nein, erst sichern“ oder „OK, aber nur auf Test“",
+"选了":"hat gewählt",
+"都不合适？自己写":"Nichts passt? Selbst schreiben",
+"（你之前问的「{0}」，那时没等到；主人现在{1}：{2}）按这个接着做。":"(Zu „{0}“, worauf du vorhin nicht gewartet hast: der Inhaber {1} jetzt: {2}) Mach damit weiter.",
+"；你还说：{0}":"; du hast ergänzt: {0}"
 }
