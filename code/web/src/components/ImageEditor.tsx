@@ -32,8 +32,8 @@ export function editImage(file: File, opts: EditOpts = {}): Promise<File | null>
   })
 }
 
-/** 选图片（可多张）→ 一张张过编辑器 → 返回裁好的 */
-export function pickImages(opts: EditOpts & { multiple?: boolean; capture?: boolean } = {}): Promise<File[]> {
+/** 选图片（可多张）→ 一张张过编辑器 → 返回裁好的；edit: false = 不过编辑器，原样返回（聊天里：要编辑再点缩略图） */
+export function pickImages(opts: EditOpts & { multiple?: boolean; capture?: boolean; edit?: boolean } = {}): Promise<File[]> {
   return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
@@ -42,11 +42,33 @@ export function pickImages(opts: EditOpts & { multiple?: boolean; capture?: bool
     if (opts.capture) input.setAttribute('capture', 'environment')
     input.onchange = async () => {
       const out: File[] = []
+      if (opts.edit === false) { resolve(Array.from(input.files ?? [])); return }
       for (const f of Array.from(input.files ?? [])) { const r = await editImage(f, opts); if (r) out.push(r) }
       resolve(out)
     }
     input.click()
   })
+}
+
+/** 不过编辑器直接发的照片：太大的（长边超过 max 或者文件超过 maxBytes）在后台缩一下再传（JPEG 0.88，照片方向按 EXIF 转正）；
+ *  小的、GIF、不认识的原样。缩不了也原样（不挡着发） */
+export async function shrinkImage(file: File, max = 2560, maxBytes = 1.5 * 1024 * 1024): Promise<File> {
+  if (!/^image\/(png|jpe?g|webp|bmp)$/i.test(file.type) || typeof createImageBitmap !== 'function') return file
+  try {
+    const bm = await createImageBitmap(file, { imageOrientation: 'from-image' } as ImageBitmapOptions)
+    const long = Math.max(bm.width, bm.height)
+    if (long <= max && file.size <= maxBytes) { bm.close(); return file }
+    const k = Math.min(1, max / long)
+    const cv = document.createElement('canvas')
+    cv.width = Math.round(bm.width * k); cv.height = Math.round(bm.height * k)
+    const g = cv.getContext('2d')!
+    g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height) // 透明的 PNG 转 JPEG 时底色是白的
+    g.drawImage(bm, 0, 0, cv.width, cv.height)
+    bm.close()
+    const blob = await new Promise<Blob | null>((ok) => cv.toBlob(ok, 'image/jpeg', 0.88))
+    if (!blob || blob.size >= file.size) return file
+    return new File([blob], file.name.replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' })
+  } catch { return file }
 }
 
 /** 读成 data URL（原型里直接存本机 / 显示） */

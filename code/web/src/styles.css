@@ -2229,3 +2229,5 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .option.own { cursor: text; align-items: flex-start; }
 .option.own textarea { flex: 1; border: 0; background: transparent; color: var(--text); font: inherit; resize: none; outline: none; padding: 0; min-height: 22px; }
 .confirm-note { width: 100%; box-sizing: border-box; margin: 4px 0 2px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; }
+/* 输入框上面的照片缩略图：底部「编辑」（要裁剪 / 涂改才点，默认不弹编辑器） */
+.pend.pend-img .pend-edit { position: absolute; left: 0; right: 0; bottom: 0; top: auto; width: auto; height: 20px; border-radius: 0 0 9px 9px; background: rgba(0, 0, 0, .5); color: #fff; font-size: 11px; display: block; }

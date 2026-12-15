@@ -5882,5 +5882,8 @@
 "选了":"chose",
 "都不合适？自己写":"None fit? Write your own",
 "（你之前问的「{0}」，那时没等到；主人现在{1}：{2}）按这个接着做。":"(About “{0}” you asked earlier and didn't wait for: the owner now {1}: {2}) Continue with that.",
-"；你还说：{0}":"; you added: {0}"
+"；你还说：{0}":"; you added: {0}",
+"截图粘贴、图片拖进来：放进输入框跟说明一起发，要裁剪点缩略图上的「编辑」":"Paste screenshots or drop images: they go into the input to send with your note; to crop, tap “Edit” on the thumbnail",
+"松开放进输入框，跟着你写的话一起发（图片要裁剪点缩略图上的「编辑」）":"Release to add to the input and send with what you write (to crop an image, tap “Edit” on its thumbnail)",
+"裁剪 / 旋转 / 调色":"Crop / rotate / adjust"
 }

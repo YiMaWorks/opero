@@ -4,7 +4,7 @@ import type { Card, CardAction, Message, Session } from '../types'
 import { append, compactContext, set, empName, getState, now, patchSession, removeMsg, sessionFor, setSettings, toast, newTopic, restartWork, saveFlowFromChat, sendFile, sendMessage, setWork, stopWorking, switchWork, toggleMute, togglePin, useStore } from '../store'
 import { APPROVALS, EFFORTS, approvalShort, effortLabel, modelsFor } from '../work'
 import { Markdown } from './Markdown'
-import { editImage, fileToDataUrl, imageSize, pickImages } from './ImageEditor'
+import { editImage, fileToDataUrl, imageSize, pickImages, shrinkImage } from './ImageEditor'
 import { LIVE } from '../mode'
 import { call, upload } from '../live'
 import type { QAtt } from '../types'
@@ -64,7 +64,7 @@ function setCtxOff(k: string) {
     localStorage.setItem(CTX_OFF, JSON.stringify([...list, k].slice(-200)))
   } catch { /* 存不了就只管这一次 */ }
 }
-type Pend = { key: string; name: string; image: boolean; preview?: string; busy: boolean; err?: string; att?: QAtt }
+type Pend = { key: string; name: string; image: boolean; preview?: string; busy: boolean; err?: string; att?: QAtt; orig?: File }
 const pendDrafts = new Map<string, Pend[]>()
 /** 还在传的附件：点发送时等它们传完再一起发（不让人再点一次） */
 const pendUploads = new Map<string, Promise<unknown>>()
@@ -265,14 +265,35 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
     const r = await call<{ queued?: { id: string } }>('POST', `/api/sessions/${session.id}/messages`, { text: p, files: [], mode: 'auto' })
     if (r?.queued) toast('已排队：这一轮做完按顺序发')
   }
-  const addPending = async (blob: Blob, name: string, image: boolean, preview?: string, w?: number, h?: number) => {
+  const addPending = async (blob: Blob, name: string, image: boolean, preview?: string, w?: number, h?: number, orig?: File) => {
     const key = Math.random().toString(36).slice(2)
-    setPend((p) => [...p, { key, name, image, preview, busy: true }])
-    const job = upload(session.id, blob, name, { w, h })
+    setPend((p) => [...p, { key, name, image, preview, busy: true, orig }])
+    return startUpload(key, blob, name, image, w, h)
+  }
+  /** 传一个附件（照片太大先在后台缩一下）；传完把结果写回那一格 */
+  const startUpload = async (key: string, blob: Blob, name: string, image: boolean, w?: number, h?: number) => {
+    const job = (async () => {
+      const b = image && blob instanceof File ? await shrinkImage(blob) : blob
+      const sz = b !== blob ? await imageSize(URL.createObjectURL(b)) : { w, h }
+      return upload(session.id, b, b instanceof File ? b.name : name, { w: sz.w || w, h: sz.h || h })
+    })()
     pendUploads.set(key, job)
     const r = await job.finally(() => pendUploads.delete(key))
     setPend((p) => p.map((x) => (x.key !== key ? x : r?.att ? { ...x, busy: false, att: r.att } : { ...x, busy: false, err: '传失败了' })))
     return { key, att: r?.att }
+  }
+  /** 点缩略图上的「编辑」：拿原图过编辑器，编好替换这一格（原来传上去的删掉） */
+  const editPending = async (key: string) => {
+    const x = pend.find((p) => p.key === key)
+    if (!x?.orig) return
+    const r = await editImage(x.orig, { title: '编辑图片', okText: '好了', maxSize: 1600 })
+    if (!r) return
+    if (x.att) call('DELETE', `/api/sessions/${session.id}/files/${encodeURIComponent(x.att.id)}`)
+    if (x.preview?.startsWith('blob:')) URL.revokeObjectURL(x.preview)
+    const url = URL.createObjectURL(r)
+    const { w, h } = await imageSize(url)
+    setPend((p) => p.map((y) => (y.key === key ? { ...y, preview: url, busy: true, err: undefined, att: undefined, orig: r, name: r.name } : y)))
+    void startUpload(key, r, r.name, true, w, h)
   }
   const dropPending = (key: string) => {
     const x = pend.find((p) => p.key === key)
@@ -280,8 +301,8 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
     if (x?.preview?.startsWith('blob:')) URL.revokeObjectURL(x.preview)
     setPend((p) => p.filter((y) => y.key !== key))
   }
-  // 图片：先过图片编辑器（裁剪 / 旋转 / 调色 / 压缩），点「好了」放进输入框上面（可以好几张），跟着写的说明一起发；
-  // 放进来就开始在后台传，打完字点发送时多半已经传好了（没传完就等它传完再发，不用再点一次）
+  // 图片：直接放进输入框上面（可以好几张），不弹编辑器——要裁剪 / 调色再点缩略图上的「编辑」；跟着写的说明一起发。
+  // 放进来就在后台开始传（太大的先缩到长边 2560），打完字点发送时多半已经传好了（没传完就等它传完再发，不用再点一次）
   const attachImages = async (files: File[]) => {
     if (!files.length) return
     if (!LIVE) {
@@ -291,7 +312,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
     for (const f of files) {
       const url = URL.createObjectURL(f) // 预览用 blob 地址，不转 base64（大图在手机上转一次要好几百毫秒）
       const { w, h } = await imageSize(url)
-      void addPending(f, f.name, true, url, w, h)
+      void addPending(f, f.name, true, url, w, h, f)
     }
     dInput.current?.focus() // 电脑上回到输入框接着写说明（手机不抢键盘）
   }
@@ -305,16 +326,14 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
       input.click()
       return
     }
-    attachImages(await pickImages({ multiple: kind !== '拍照', capture: kind === '拍照', title: kind === '截图' ? '编辑截图' : '编辑图片', okText: '好了', maxSize: 1600 }))
+    attachImages(await pickImages({ multiple: kind !== '拍照', capture: kind === '拍照', edit: false }))
   }
   // 电脑上直接粘贴截图：也先过编辑器
   const onPaste = async (e: React.ClipboardEvent) => {
     const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
     if (!imgs.length) return
     e.preventDefault()
-    const out: File[] = []
-    for (const f of imgs) { const r = await editImage(f, { title: '编辑截图', okText: '好了', maxSize: 1600 }); if (r) out.push(r) }
-    attachImages(out)
+    attachImages(imgs) // 不弹编辑器：要编辑点缩略图上的「编辑」
   }
 
   return (
@@ -329,11 +348,9 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
         // 图片先过编辑器（裁剪 / 压缩）；别的文件直接放到输入框上面，跟着下一句话一起发
         const imgs = files.filter((f) => f.type.startsWith('image/'))
         for (const f of files.filter((x) => !x.type.startsWith('image/'))) { if (LIVE) addPending(f, f.name, false); else sendFile(session.id, f.name, false, { size: f.size }, f) }
-        const out: File[] = []
-        for (const f of imgs) { const r = await editImage(f, { title: '编辑图片', okText: '好了', maxSize: 1600 }); if (r) out.push(r) }
-        if (out.length) attachImages(out)
+        if (imgs.length) attachImages(imgs) // 不弹编辑器：要编辑点缩略图上的「编辑」
       }}>
-      {dragging && <div className="drop-hint">松开放进输入框：图片先裁剪，跟着你写的话一起发</div>}
+      {dragging && <div className="drop-hint">松开放进输入框，跟着你写的话一起发（图片要裁剪点缩略图上的「编辑」）</div>}
       <header className="chat-head">
         {mobile && <button className="icon-btn" onClick={onBack} aria-label="返回"><IconBack /></button>}
         <span onClick={onProfile} className="click"><Avatar id={emp.id} size={mobile ? 36 : 44} dot={session.working ? 'ok' : undefined} /></span>
@@ -507,6 +524,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
                 ? <div key={p.key} className={'pend pend-img' + (p.err ? ' err' : '') + (p.busy ? ' busy' : '')} title={p.err ?? (p.busy ? '在传…' : '')}>
                   <img src={p.preview} alt="" />
                   {p.busy && <i className="spinner" />}
+                  {p.orig && !p.busy && <button type="button" className="pend-edit" onClick={() => editPending(p.key)} title="裁剪 / 旋转 / 调色">编辑</button>}
                   {p.err && <span className="pend-err">{p.err}</span>}
                   <button aria-label="去掉" onClick={() => dropPending(p.key)}>×</button>
                 </div>
@@ -596,7 +614,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
               {LIVE && session.working && !codex && <button className="btn default" disabled={sending || !canSend} onClick={() => send('queue')} title="等这一轮做完再发（图片、文件一起）">排队</button>}
               <button className="btn primary" onClick={() => send()} disabled={sending || !(LIVE ? canSend : text.trim())}><IconSend />{LIVE && session.working ? (codex ? '排队' : '插话') : '发送'}</button>
             </div>
-            <span className="composer-hint">{touchKb ? '回车换行，点「发送」才发' : 'Enter 发送 · Shift + Enter 换行'}{' · '}截图粘贴、图片拖进来：裁剪后放进输入框，跟说明一起发{session.working ? (LIVE ? (codex ? ' · 在干活时发的话会排队，做完按顺序发' : ' · 回车 = 插话；点「排队」= 这一轮做完再发（附件一起）') : ' · 在干活时发的话会插进去') : ''}</span>
+            <span className="composer-hint">{touchKb ? '回车换行，点「发送」才发' : 'Enter 发送 · Shift + Enter 换行'}{' · '}截图粘贴、图片拖进来：放进输入框跟说明一起发，要裁剪点缩略图上的「编辑」{session.working ? (LIVE ? (codex ? ' · 在干活时发的话会排队，做完按顺序发' : ' · 回车 = 插话；点「排队」= 这一轮做完再发（附件一起）') : ' · 在干活时发的话会插进去') : ''}</span>
           </>
         )}
       </footer>

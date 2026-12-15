@@ -96,7 +96,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     const bearer = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
     // Agent 的请求要验签名（签的是请求体）：先把请求体读出来
     let pre: Buffer | null = null
-    if ((m.r.auth === 'agent' || p === '/api/agent/register') && req.method !== 'GET' && req.method !== 'HEAD') pre = await readBody(req, m.r.raw ? 300 * 1024 * 1024 : 4 * 1024 * 1024) // raw = 发布产物
+    if ((m.r.auth === 'agent' || p === '/api/agent/register') && req.method !== 'GET' && req.method !== 'HEAD') pre = await readBody(req, m.r.raw ? 300 * 1024 * 1024 : p === '/api/agent/events' ? 64 * 1024 * 1024 : 4 * 1024 * 1024) // raw = 发布产物；events = 员工输出（老 Agent 会把积压一次交上来）
     // 主人的登录：网页用 cookie；原生 App 用 POST /api/app/session 换来的令牌放 Authorization: Bearer
     let viaBearer = false
     if (m.r.auth === 'owner' || m.r.auth === 'none') {

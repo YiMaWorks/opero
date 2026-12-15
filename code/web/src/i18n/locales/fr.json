@@ -5882,5 +5882,8 @@
 "选了":"a choisi",
 "都不合适？自己写":"Rien ne convient ? Écrivez le vôtre",
 "（你之前问的「{0}」，那时没等到；主人现在{1}：{2}）按这个接着做。":"(À propos de « {0} », pour lequel vous n’aviez pas attendu : le propriétaire {1} maintenant : {2}) Continuez ainsi.",
-"；你还说：{0}":"; vous avez ajouté : {0}"
+"；你还说：{0}":"; vous avez ajouté : {0}",
+"截图粘贴、图片拖进来：放进输入框跟说明一起发，要裁剪点缩略图上的「编辑」":"Collez des captures ou déposez des images : elles vont dans la saisie avec votre note ; pour recadrer, touchez « Modifier » sur la miniature",
+"松开放进输入框，跟着你写的话一起发（图片要裁剪点缩略图上的「编辑」）":"Relâchez pour ajouter ; envoyé avec votre texte (pour recadrer, touchez « Modifier » sur la miniature)",
+"裁剪 / 旋转 / 调色":"Recadrer / pivoter / retoucher"
 }

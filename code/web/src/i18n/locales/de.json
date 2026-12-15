@@ -5882,5 +5882,8 @@
 "选了":"hat gewählt",
 "都不合适？自己写":"Nichts passt? Selbst schreiben",
 "（你之前问的「{0}」，那时没等到；主人现在{1}：{2}）按这个接着做。":"(Zu „{0}“, worauf du vorhin nicht gewartet hast: der Inhaber {1} jetzt: {2}) Mach damit weiter.",
-"；你还说：{0}":"; du hast ergänzt: {0}"
+"；你还说：{0}":"; du hast ergänzt: {0}",
+"截图粘贴、图片拖进来：放进输入框跟说明一起发，要裁剪点缩略图上的「编辑」":"Screenshots einfügen oder Bilder hineinziehen: landen im Eingabefeld und gehen mit deiner Notiz raus; zum Zuschneiden „Bearbeiten“ am Vorschaubild",
+"松开放进输入框，跟着你写的话一起发（图片要裁剪点缩略图上的「编辑」）":"Loslassen zum Hinzufügen; geht mit deinem Text raus (Bild zuschneiden: „Bearbeiten“ am Vorschaubild)",
+"裁剪 / 旋转 / 调色":"Zuschneiden / drehen / Farben"
 }

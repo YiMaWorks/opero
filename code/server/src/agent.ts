@@ -7,7 +7,7 @@
 //   输出攒一下（150ms）一起交回去；每 30 秒报一次心跳（CPU / 内存 / 磁盘 / 系统 / 装了哪些执行器）。
 //     logs   实时读日志（项目 → 日志配的、在这台上的）：logtail.ts，2 秒一次，扫到问题 POST /api/agent/logs
 // 只用 Node 自带的东西，不 import 后台的模块（sysinfo.ts、limits.ts、logtail.ts、logparse.ts 除外：它们也只用 Node 自带的）。
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess, execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import dns from 'node:dns/promises'
 import fs from 'node:fs'
@@ -189,13 +189,38 @@ function moveTo(url: string) {
 // ---------- 输出攒一下再交 ----------
 let outbox: { id: string; kind: string; data?: string; code?: number }[] = []
 let flushing = false
+let retryAt = 0 // 交失败后退避：1 秒起、翻倍、最多 30 秒
+let backoff = 0
+const OUTBOX_MAX = 16 * 1024 * 1024 // 积压上限：Opero 连不上时最多攒这么多，再多丢最早的输出（结束标记、隧道不丢）
+function capOutbox() {
+  let size = outbox.reduce((a, e) => a + (e.data?.length ?? 0), 0)
+  if (size <= OUTBOX_MAX) return
+  let dropped = 0
+  outbox = outbox.filter((e) => {
+    if (size <= OUTBOX_MAX * 0.75 || e.kind === 'exit' || e.kind.startsWith('t') || !e.data) return true
+    size -= e.data.length; dropped += e.data.length
+    return false
+  })
+  if (dropped) { log(`连不上 Opero，积压太多，丢了最早的 ${dropped} 字输出`); outbox.unshift({ id: outbox[0]?.id ?? '', kind: 'err', data: `\n[opero] 和 Opero 断开太久，丢了 ${dropped} 字输出\n` }) }
+}
 async function flush() {
-  if (flushing || !outbox.length) return
+  if (flushing || !outbox.length || Date.now() < retryAt) return
   flushing = true
-  const batch = outbox
-  outbox = []
-  try { await api('POST', '/api/agent/events', { events: batch }) } catch (e: any) { log('交输出失败：', e.message); outbox = batch.concat(outbox) }
+  // 一次最多交 ~1 MB：以前整个积压一起交，超过后台的上限被拒，退回去和新输出拼在一起更大，永远交不上去
+  let size = 0
+  let n = 0
+  while (n < outbox.length && (n === 0 || size + (outbox[n].data?.length ?? 0) < 1_000_000)) { size += outbox[n].data?.length ?? 0; n++ }
+  const batch = outbox.slice(0, n)
+  outbox = outbox.slice(n)
+  try { await api('POST', '/api/agent/events', { events: batch }); backoff = 0; retryAt = 0 } catch (e: any) {
+    backoff = Math.min(30_000, backoff ? backoff * 2 : 1000)
+    retryAt = Date.now() + backoff
+    log(`交输出失败（${backoff / 1000} 秒后再试）：`, e.message)
+    outbox = batch.concat(outbox)
+    capOutbox()
+  }
   flushing = false
+  if (outbox.length && size >= 1_000_000) setTimeout(flush, 0) // 还有积压：接着交
 }
 setInterval(flush, 150).unref()
 let soon: NodeJS.Timeout | null = null
@@ -285,6 +310,25 @@ function mkdirFor(dir: string) {
   }
 }
 
+/** AI 用户能读、别人读不到的临时环境文件（Agent 是 root：建一个属于 AI 用户的 0700 目录，文件 0600） */
+let aiIds: { uid: number; gid: number } | null = null
+function aiEnvFile(env: Record<string, string>): string {
+  if (!aiIds) {
+    const uid = Number(execFileSync('id', ['-u', AI_USER]).toString().trim())
+    const gid = Number(execFileSync('id', ['-g', AI_USER]).toString().trim())
+    aiIds = { uid, gid }
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opero-env-'))
+  fs.chownSync(dir, aiIds.uid, aiIds.gid)
+  fs.chmodSync(dir, 0o700)
+  const f = path.join(dir, 'env')
+  const q1 = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`
+  fs.writeFileSync(f, Object.entries(env).filter(([k]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)).map(([k, v]) => `${k}=${q1(v)}`).join('\n') + '\n', { mode: 0o600 })
+  fs.chownSync(f, aiIds.uid, aiIds.gid)
+  setTimeout(() => { try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* 已经删了 */ } }, 120_000).unref()
+  return f
+}
+
 function doSpawn(t: any) {
   const id = String(t.id)
   const args: string[] = (t.args ?? []).map((a: unknown) => fill(String(a)))
@@ -298,10 +342,11 @@ function doSpawn(t: any) {
       if (env.OPERO_GIT_PASS) env.GIT_ASKPASS = ASKPASS
       p = spawn(String(t.bin), args, { cwd, env: { ...process.env, ...env } as Record<string, string>, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
     } else {
-      const wrapper = `export PATH="\${OPERO_SHIMS:+\$OPERO_SHIMS:}$HOME/.local/bin:$PATH:${path.dirname(NODE)}"; umask 007; exec nice -n 10 "$0" "$@"`
-      const keep = Object.keys(env)
-      p = spawn('sudo', ['-n', '-u', AI_USER, '-H', ...(keep.length ? [`--preserve-env=${keep.join(',')}`] : []), '--', 'bash', '-lc', wrapper, String(t.bin), ...args],
-        { cwd, env: { ...process.env, ...env } as Record<string, string>, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
+      // 令牌这类变量写进只有 AI 用户能读的临时文件，进程起来读完就删（sudo --preserve-env 会把值记进系统日志）
+      const wrapper = `if [ -n "$OPERO_ENVF" ]; then set -a; . "$OPERO_ENVF"; set +a; rm -f "$OPERO_ENVF"; unset OPERO_ENVF; fi; export PATH="\${OPERO_SHIMS:+\$OPERO_SHIMS:}$HOME/.local/bin:$PATH:${path.dirname(NODE)}"; umask 007; exec nice -n 10 "$0" "$@"`
+      const envf = Object.keys(env).length ? aiEnvFile(env) : ''
+      p = spawn('sudo', ['-n', '-u', AI_USER, '-H', ...(envf ? ['--preserve-env=OPERO_ENVF'] : []), '--', 'bash', '-lc', wrapper, String(t.bin), ...args],
+        { cwd, env: { ...process.env, ...(envf ? { OPERO_ENVF: envf } : {}) } as Record<string, string>, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
     }
   } catch (e: any) {
     emitOut(id, 'err', `起不来：${e.message}\n`)
@@ -323,11 +368,47 @@ function doSpawn(t: any) {
   p.on('close', unwatch)
   const dOut = new StringDecoder('utf8')
   const dErr = new StringDecoder('utf8')
-  p.stdout!.on('data', (b: Buffer) => emitOut(id, 'out', dOut.write(b)))
+  // 员工进程（AI 用户跑的 Claude / Codex）：stdout 是一行一个 JSON，工具读到的整个文件、命令的全部输出都在里面。
+  // 在这里先把特别长的行缩短再交（Opero 只用回复、工具名、用量，用不到几 MB 的工具结果），不让输出把通道撑爆
+  if (t.as !== 'root') {
+    const lines = lineShrinker((x) => emitOut(id, 'out', x))
+    p.stdout!.on('data', (b: Buffer) => lines.push(dOut.write(b)))
+    p.stdout!.on('end', () => lines.end(dOut.end()))
+  } else p.stdout!.on('data', (b: Buffer) => emitOut(id, 'out', dOut.write(b)))
   p.stderr!.on('data', (b: Buffer) => emitOut(id, 'err', dErr.write(b)))
   p.stdin!.on('error', () => {})
   p.on('error', (e) => emitOut(id, 'err', `${e.message}\n`))
   p.on('close', (code) => { procs.delete(id); emitOut(id, 'exit', undefined, code ?? -1) })
+}
+
+/** 一行一行地交；超过 LINE_MAX 的行：是 JSON 就把里面特别长的字符串截短（结构不变，Opero 照样能解析），不是就直接截断 */
+const LINE_MAX = 64 * 1024
+const STR_MAX = 16 * 1024
+function shrinkJson(v: any): any {
+  if (typeof v === 'string') return v.length > STR_MAX ? `${v.slice(0, STR_MAX)}…（Opero：太长，截掉了 ${v.length - STR_MAX} 字）` : v
+  if (Array.isArray(v)) return v.map(shrinkJson)
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shrinkJson(x)]))
+  return v
+}
+function shrinkLine(line: string): string {
+  if (line.length <= LINE_MAX) return line
+  if (line.startsWith('{')) { try { const out = JSON.stringify(shrinkJson(JSON.parse(line))); if (out.length <= LINE_MAX * 4) return out } catch { /* 不是完整 JSON */ } }
+  return `${line.slice(0, LINE_MAX)}…（Opero：这一行太长，截掉了 ${line.length - LINE_MAX} 字）`
+}
+function lineShrinker(emit: (s: string) => void) {
+  let pend = ''
+  return {
+    push(chunk: string) {
+      pend += chunk
+      let i: number
+      let out = ''
+      while ((i = pend.indexOf('\n')) >= 0) { out += shrinkLine(pend.slice(0, i)) + '\n'; pend = pend.slice(i + 1) }
+      // 一直不换行的超长内容：先截一段交出去，别在内存里无限攒
+      if (pend.length > LINE_MAX * 16) { out += shrinkLine(pend) ; pend = '' }
+      if (out) emit(out)
+    },
+    end(rest: string) { pend += rest; if (pend) emit(shrinkLine(pend)); pend = '' },
+  }
 }
 
 function kill(p: ChildProcess) {
