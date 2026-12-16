@@ -2231,3 +2231,23 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .confirm-note { width: 100%; box-sizing: border-box; margin: 4px 0 2px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; }
 /* 输入框上面的照片缩略图：底部「编辑」（要裁剪 / 涂改才点，默认不弹编辑器） */
 .pend.pend-img .pend-edit { position: absolute; left: 0; right: 0; bottom: 0; top: auto; width: auto; height: 20px; border-radius: 0 0 9px 9px; background: rgba(0, 0, 0, .5); color: #fff; font-size: 11px; display: block; }
+
+/* ===== 这一轮的步骤（components/Steps.tsx）：「在干活」那行的「第 N 步」、小结卡片的「N 步」 ===== */
+.typing-steps { border: 1px solid var(--line); background: var(--panel); color: var(--sub); font-size: 12px; padding: 1px 8px; border-radius: 999px; cursor: pointer; margin-left: 6px; white-space: nowrap; }
+.typing-steps:hover { color: var(--primary); border-color: var(--primary); }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 60vh; overflow: auto; }
+.step { border: 1px solid var(--line-soft, var(--line)); border-radius: 8px; background: var(--panel); }
+.step.err { border-color: var(--danger, #D92D20); }
+.step.doing { border-color: var(--primary); }
+.step-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--text); text-align: left; cursor: pointer; }
+.step-n { flex: none; min-width: 20px; height: 20px; border-radius: 10px; background: var(--soft); color: var(--sub); font-size: 11px; display: inline-flex; align-items: center; justify-content: center; }
+.step.doing .step-n { background: var(--primary); color: #fff; }
+.step-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step.open .step-label { white-space: normal; }
+.step-t { flex: none; font-size: 11.5px; color: var(--faint); }
+.step.err .step-t { color: var(--danger, #D92D20); }
+.step-body { padding: 0 10px 8px 38px; display: flex; flex-direction: column; gap: 3px; }
+.step-body small { font-size: 11px; color: var(--faint); }
+.step-body pre { margin: 0; padding: 6px 8px; border-radius: 6px; background: var(--soft); font-size: 11.5px; white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow: auto; }
+.steps-empty { padding: 8px 2px; }
+.run-foot-steps { margin-top: 6px; }

@@ -19,6 +19,7 @@ import { projColor } from '../projColor'
 import { ImageViewer, canCopyImage, canShare, copyImage, downloadFile, shareFile } from './FileView'
 import { GripVertical } from 'lucide-react'
 import { TodoButton } from '../pages/todos'
+import { StepsSheet } from './Steps'
 
 interface Props {
   session: Session
@@ -153,6 +154,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
   // 长按 / 右键消息：复制、引用、转给别的员工、删除
   const [msgMenu, setMsgMenu] = useState<null | { m: Message; x: number; y: number }>(null)
   const [forward, setForward] = useState<Message | null>(null)
+  const [stepsOpen, setStepsOpen] = useState(false)
   // 正在全屏看的图片（消息 id）
   const [viewing, setViewing] = useState<string | null>(null)
   const server = useStore((s) => s.servers.find((x) => x.name === emp?.host || x.id === emp?.host))
@@ -415,7 +417,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
           <MessageView key={m.id} m={m} flash={flash === m.id} foot={feet.get(m.id)} owner={emp.id} showTime={!!m.at && m.at !== messages[i - 1]?.at && m.kind !== 'status'}
             onCardAction={onCardAction} onMenu={(x, y) => { nativeHaptic(); setMsgMenu({ m, x, y }) }}
             onCopy={() => { navigator.clipboard?.writeText(msgText(m)); toast('已复制') }} onForward={() => setForward(m)} onOpen={() => setViewing(m.id)}
-            working={session.working} onStop={() => stopWorking(session.id)} />
+            working={session.working} onStop={() => stopWorking(session.id)} onSteps={LIVE ? () => setStepsOpen(true) : undefined} />
         ))}
         <div className="msgs-end" />
       </div>
@@ -435,6 +437,7 @@ export function Chat({ session, mobile, onBack, onCardAction, onMenu, onProfile,
           </div>
         </div>
       )}
+      {stepsOpen && <StepsSheet sid={session.id} onClose={() => setStepsOpen(false)} />}
       {forward && (
         <Sheet title="转给谁" onClose={() => setForward(null)}>
           <div className="sheet-list">
@@ -749,9 +752,9 @@ function Since() {
 }
 
 // 像微信：每条消息左边（对方）/ 右边（我）带头像，气泡带小尖角；时间不一样时中间插一条时间
-function MessageView({ m, flash, foot, owner, showTime, onCardAction, onMenu, onCopy, onForward, onOpen, working, onStop }: {
+function MessageView({ m, flash, foot, owner, showTime, onCardAction, onMenu, onCopy, onForward, onOpen, working, onStop, onSteps }: {
   m: Message; flash?: boolean; foot?: Message; owner: string; showTime: boolean; onCardAction: Props['onCardAction']; onMenu: (x: number, y: number) => void; onCopy: () => void; onForward: () => void; onOpen: () => void
-  working?: string; onStop?: () => void
+  working?: string; onStop?: () => void; onSteps?: () => void
 }) {
   const press = useRef<number | null>(null)
   const held = useRef(false)
@@ -760,7 +763,7 @@ function MessageView({ m, flash, foot, owner, showTime, onCardAction, onMenu, on
   if (m.kind === 'status') {
     // 员工在干活：和消息一样带它的头像，气泡里跳三个点 + 它现在在做什么，旁边「停止」（像聊天软件的「对方正在输入」）
     if (m.spinning) {
-      const what = (working || m.text || '').replace(new RegExp(`^${empName(owner).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`), '')
+      const what = (m.text || working || '').replace(new RegExp(`^${empName(owner).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*`), '')
       return (
         <div className="msg-row typing-row">
           <span className="msg-av"><Avatar id={owner} size={38} /></span>
@@ -769,6 +772,8 @@ function MessageView({ m, flash, foot, owner, showTime, onCardAction, onMenu, on
               <span className="typing-dots"><i /><i /><i /></span>
               <span className="typing-what">{what || '在想…'}</span>
               <Since key={what} />
+              {/* 这一轮做到第几步：点开看每一步（用了什么、结果、用时） */}
+              {onSteps && <button type="button" className="typing-steps" onClick={onSteps} title="看这一轮的每一步">{m.steps ? `第 ${m.steps} 步` : '步骤'}</button>}
               {onStop && <button type="button" className="typing-stop" onClick={onStop} title="让它停下">停止</button>}
             </div>
           </div>

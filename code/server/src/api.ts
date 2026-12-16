@@ -820,6 +820,8 @@ function fileOfMsg(m: Message): { path: string; name: string } | undefined {
 }
 
 // 转发一条消息给别的员工：文字照转；图片 / 文件把文件本身复制过去（对方能直接看、直接用），不是只转个文件名
+// 「在干活」那行点开：这一轮（正在跑的，或者刚跑完的）每一步
+route('GET', '/api/sessions/:id/steps', (c) => { sess(c.params.id); return runner.stepsOf(c.params.id) })
 route('POST', '/api/sessions/:id/forward', (c) => {
   const s = sess(c.params.id)
   const emp = get<Employee>('employees', s.employee)

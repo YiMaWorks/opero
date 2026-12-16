@@ -100,6 +100,8 @@ export interface Message {
   ts?: number
   text?: string
   spinning?: boolean
+  /** 「在干活」那行：这一轮做到第几步了（点开看每一步：GET /api/sessions/:id/steps） */
+  steps?: number
   file?: { name: string; size: string; ext: string; image?: boolean; url?: string; w?: number; h?: number }
   card?: Card
 }

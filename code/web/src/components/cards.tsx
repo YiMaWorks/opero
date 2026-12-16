@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import type { Card, CardAction } from '../types'
 import { IconCheck, IconChevron } from './icons'
 import { Check, CircleDashed, ExternalLink, X } from 'lucide-react'
+import { StepList, type StepItem } from './Steps'
 
 type OnAction = (card: Card, action: CardAction, extra?: Record<string, unknown>) => void
 
@@ -118,6 +119,8 @@ const usd = (n: number) => (n >= 10 ? `$${n.toFixed(1)}` : n >= 0.01 ? `$${n.toF
 export function RunFoot({ card, onAction }: { card: Card; onAction: OnAction }) {
   const d = card.data
   const [more, setMore] = useState(false)
+  const [showSteps, setShowSteps] = useState(false)
+  const steps = (d.steps as StepItem[] | undefined) ?? []
   const list = (d.list as { f: string; a: number; d: number }[] | undefined) ?? []
   const files = Number(d.files) || 0
   const git = String(d.git ?? '')
@@ -129,6 +132,7 @@ export function RunFoot({ card, onAction }: { card: Card; onAction: OnAction }) 
       <div className="run-foot-line">
         <span className="run-foot-state">{d.ok ? <IconCheck size={12} /> : d.stopped ? '■' : '!'} {d.ok ? '本次完成' : d.stopped ? '你让停下了' : '这一轮没做完'}</span>
         {gitShort && <span title={git} data-no-i18n={hash ? '' : undefined}>{gitShort}</span>}
+        {steps.length > 0 && <button type="button" className="run-foot-chip" onClick={() => setShowSteps(!showSteps)} title="看这一轮的每一步">{`${steps.length} 步`}</button>}
         {files > 0 && (
           <button type="button" className="run-foot-chip" onClick={() => setMore(!more)} title="看改了哪些文件">
             {`${files} 个文件`} <span className="add" data-no-i18n="">+{d.ins}</span> <span className="del" data-no-i18n="">−{d.del}</span>
@@ -147,6 +151,7 @@ export function RunFoot({ card, onAction }: { card: Card; onAction: OnAction }) 
           {files > list.length && <div className="sub">{`还有 ${files - list.length} 个文件`}</div>}
         </div>
       )}
+      {showSteps && <div className="run-foot-steps"><StepList steps={steps} /></div>}
     </div>
   )
 }

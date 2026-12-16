@@ -71,6 +71,49 @@ interface Live {
   before: string
   /** 这一轮什么时候开始的（小结里数这一轮新记了几条待处理） */
   t0?: number
+  /** 最近在用的工具做完了怎么说（「刚用完 kb_save」「命令跑完了」）：用完后状态写上 */
+  lastTool?: string
+  /** 这一轮的每一步（用了什么工具、结果摘要、用时）：状态那行点开看，做完挂在小结卡片上 */
+  steps: Step[]
+  /** 还没回结果的工具（tool_use id → 那一步）：有它在跑，长时间没动静是正常的 */
+  open: Map<string, Step>
+  /** 最后一次收到执行器任何输出的时间：没在跑工具、也没在等接口，3 分钟没动静就提示可能卡住了 */
+  lastEvt: number
+  /** 正在边写边报的那一块（--include-partial-messages）：在想 / 在写回复 / 在准备工具的参数，写了多少 */
+  stream?: { kind: 'thinking' | 'text' | 'tool'; name?: string; chars: number; head: string }
+  lastStreamAt?: number
+  /** 接口忙在重试：等到这个时间；在压缩上下文 */
+  waitUntil?: number
+  compacting?: boolean
+  watchdog?: ReturnType<typeof setInterval>
+}
+export interface Step { id: string; n: number; label: string; input: string; result?: string; err?: boolean; t0: number; t1?: number }
+/** 最近一轮的步骤（一轮结束后还能点开看；按会话记最后一轮） */
+const lastSteps = new Map<string, Step[]>()
+/** 多久一点输出都没有算「可能卡住了」（测试可以用 OPERO_STALL_MS 调短） */
+const STALL_MS = Number(process.env.OPERO_STALL_MS) || 180_000
+/** 状态那行点开：这个会话正在跑的（或刚跑完的）这一轮的每一步 */
+export function stepsOf(sid: string): { live: boolean; steps: Step[] } {
+  for (const l of live.values()) if (l.sid === sid) return { live: true, steps: l.steps }
+  return { live: false, steps: lastSteps.get(sid) ?? [] }
+}
+const clip = (v: unknown, n: number) => { const t = typeof v === 'string' ? v : JSON.stringify(v ?? ''); return t.length > n ? t.slice(0, n) + '…' : t }
+/** 记一步（开始用工具） */
+function stepStart(l: Live, id: string, name: string, input: unknown) {
+  const st: Step = { id: id || `s${l.steps.length + 1}`, n: l.steps.length + 1, label: toolLine(name, input), input: scrub(clip(input, 1500), l.secrets), t0: Date.now() }
+  if (l.steps.length < 300) l.steps.push(st)
+  l.open.set(st.id, st)
+  return st
+}
+/** 那一步有结果了 */
+function stepEnd(l: Live, id: string, result: unknown, err?: boolean) {
+  const st = l.open.get(id) ?? [...l.open.values()].pop()
+  if (!st) return
+  l.open.delete(st.id)
+  st.t1 = Date.now()
+  const text = Array.isArray(result) ? result.map((x: any) => (x?.type === 'text' ? x.text : '')).join('') : result
+  st.result = scrub(clip(text, 1500), l.secrets)
+  if (err) st.err = true
 }
 
 const live = new Map<string, Live>()
@@ -861,6 +904,8 @@ function start(emp: Employee, text: string, files: Attachment[]) {
       if (mid) args.push('--model', mid)
       const help = await execHelp(host, 'claude')
       if (emp.effort && help.includes('--effort')) args.push('--effort', emp.effort)
+      // 边写边报：员工在想 / 写长回复 / 准备写大文件时，状态上看得到进度（不然要等整段写完才有动静，看着像挂了）
+      if (help.includes('--include-partial-messages')) args.push('--include-partial-messages')
       if (help.includes('--replay-user-messages')) { args.push('--replay-user-messages'); replay = true }
       if (emp.resumeId) args.push('--resume', emp.resumeId)
       proc = hosts.spawnAiOn(host, hosts.claudeBin(host), args, env, cwd, mkdirs, policyOf(get<Server>('servers', host)).memPct, policyOf(get<Server>('servers', host)).cpuPct)
@@ -893,7 +938,15 @@ function start(emp: Employee, text: string, files: Attachment[]) {
     bootAbort.delete(emp.id)
     step('在想…')
     const l: Live = { emp: emp.id, sid: s.id, runId, token, kind, exec, host, proc, stdinOpen: kind === 'claude', pending: 0, replay, activity: 0, statusId: status.id,
-      said: 0, t0: Date.now(), lastResult: '', stopped: false, cost: 0, resumedFrom: emp.resumeId, tokens: 0, ok: false, stderr: '', secrets, ask, ws, unwatch: () => {}, warned: 0, before, cred }
+      said: 0, t0: Date.now(), lastResult: '', stopped: false, cost: 0, resumedFrom: emp.resumeId, tokens: 0, ok: false, stderr: '', secrets, ask, ws, unwatch: () => {}, warned: 0, before, cred,
+      steps: [], open: new Map(), lastEvt: Date.now() }
+    // 看门狗：没在跑工具、没在等接口 / 压缩、也没在等你确认，3 分钟一点输出都没有 → 状态上直接说可能卡住了（有输出了状态自己会变回来）
+    l.watchdog = setInterval(() => {
+      const idle = Date.now() - l.lastEvt
+      if (idle < STALL_MS || l.open.size || l.compacting || (l.waitUntil ?? 0) > Date.now() || hasPendingCard(l.runId)) return
+      setStatus(l, `${emp.name} 已经 ${idle >= 60_000 ? `${Math.round(idle / 60_000)} 分钟` : `${Math.round(idle / 1000)} 秒`}没有任何动静（没在用工具，也没在等接口）：可能卡住了，可以点「停止」，再说「继续」`)
+    }, Math.min(30_000, STALL_MS / 2))
+    l.watchdog.unref?.()
     // 内存上限（这台的规矩）：本机在这里看着，远程由 Agent 看着、超了在 stderr 里说一句
     const { memPct, cpuPct } = policyOf(get<Server>('servers', host))
     if (hosts.isLocal(host)) l.unwatch = watchResources(proc.pid, { memPct, cpuPct }, {
@@ -930,6 +983,8 @@ function start(emp: Employee, text: string, files: Attachment[]) {
     const rl = readline.createInterface({ input: proc.stdout! })
     rl.on('line', (line) => {
       if (!line.startsWith('{')) return
+      l.lastEvt = Date.now()
+      l.waitUntil = undefined // 有新输出了：不在等接口了（真还在重试，api_retry 会再设）
       let ev: any
       try { ev = JSON.parse(line) } catch { return }
       try { (kind === 'claude' ? onClaude : kind === 'kimi' ? onKimi : kind === 'minimax' ? onMiniMax : onCodex)(l, emp, ev) } catch (e) { console.error('解析执行器输出出错', e) }
@@ -948,8 +1003,17 @@ function start(emp: Employee, text: string, files: Attachment[]) {
   })
 }
 
+/** 工具做完、回去想下一步：「在想…（刚用完 xxx）」 */
+function thinking(l: Live, emp: Employee) {
+  const was = l.lastTool ? `（${l.lastTool}）` : ''
+  setStatus(l, `${emp.name} 在想…${was}`)
+}
 function setStatus(l: Live, text: string) {
-  patchMsg(l.statusId, { text })
+  // 记下正在用的工具（「在用 Opero：kb_save · …」→ kb_save；「在跑命令：…」→ 命令）：用完后状态写「刚用完 …」
+  const m = /^在用 Opero：([\w-]+)|^(在跑命令|在看网页|在搜网页|在找文件|在看|在改|在写|在搜)/.exec(text)
+  const DONE: Record<string, string> = { 在跑命令: '命令跑完了', 在看: '看完了', 在改: '改完了', 在写: '写完了', 在搜: '搜完了', 在找文件: '找完了', 在看网页: '网页看完了', 在搜网页: '搜完了' }
+  if (m) l.lastTool = m[1] ? `刚用完 ${m[1]}` : DONE[m[2]]
+  patchMsg(l.statusId, { text, steps: l.steps?.length || undefined })
   patchSession(l.sid, { working: text.slice(0, 40) })
 }
 
@@ -976,6 +1040,36 @@ function endInput(l: Live) {
   l.proc.stdin!.end()
 }
 
+/** 边写边报（--include-partial-messages 的 stream_event）：在想 / 在写回复 / 在准备工具的参数，最多 1.5 秒更新一次状态 */
+function onStream(l: Live, emp: Employee, e: any) {
+  if (!e?.type) return
+  if (e.type === 'content_block_start') {
+    const b = e.content_block ?? {}
+    l.stream = b.type === 'tool_use' ? { kind: 'tool', name: b.name, chars: 0, head: '' } : b.type === 'thinking' || b.type === 'redacted_thinking' ? { kind: 'thinking', chars: 0, head: '' } : b.type === 'text' ? { kind: 'text', chars: 0, head: '' } : undefined
+    l.lastStreamAt = 0
+  } else if (e.type === 'content_block_delta' && l.stream) {
+    const d = e.delta ?? {}
+    const piece = String(d.text ?? d.thinking ?? d.partial_json ?? '')
+    l.stream.chars += piece.length
+    if (l.stream.head.length < 600) l.stream.head += piece
+  } else if (e.type === 'content_block_stop' || e.type === 'message_stop') { l.stream = undefined; return }
+  const st = l.stream
+  if (!st || Date.now() - (l.lastStreamAt ?? 0) < 1500) return
+  l.lastStreamAt = Date.now()
+  const n = st.chars
+  const size = n >= 1024 ? `${(n / 1024).toFixed(n >= 10240 ? 0 : 1)} KB` : `${n} 字`
+  const so = n ? `（已${st.kind === 'thinking' ? '想了' : st.kind === 'text' ? '写' : ''} ${size}）` : ''
+  if (st.kind === 'thinking') setStatus(l, `${emp.name} 在想…${so}`)
+  else if (st.kind === 'text') setStatus(l, `${emp.name} 在写回复…${so}`)
+  else {
+    // 工具的参数还在写（Write 大文件、长命令）：从已经写出来的那段里认出文件名 / 命令
+    const f = /"(?:file_path|path)"\s*:\s*"([^"]+)/.exec(st.head)?.[1]
+    const c = /"command"\s*:\s*"([^"]{0,60})/.exec(st.head)?.[1]
+    const what = f ? path.basename(f) : c ? c.replace(/\\n/g, ' ') : ''
+    setStatus(l, `${emp.name} 在准备${st.name === 'Write' ? '写' : st.name === 'Edit' || st.name === 'MultiEdit' ? '改' : st.name?.startsWith('mcp__opero__') ? `用 Opero：${st.name.slice(12)}` : `用 ${st.name}`}${what ? ` ${what}` : ''}…${so}`)
+  }
+}
+
 function onClaude(l: Live, emp: Employee, ev: any) {
   // 新一轮开始的迹象（一轮结束后的零星事件不算）
   if (ev.type === 'assistant' || ev.type === 'user' || (ev.type === 'system' && ev.subtype === 'init')) l.activity++
@@ -983,9 +1077,28 @@ function onClaude(l: Live, emp: Employee, ev: any) {
     case 'user':
       // 执行器读进了一句我们写的话（中途插的话可能直接并进正在做的这一轮，也可能另起一轮）
       if (ev.isReplay && l.replay) l.pending = Math.max(0, l.pending - 1)
+      // 工具的结果回来了 = 那个工具已经做完，员工回去想下一步：状态别还挂着「在用 xxx」（看着像卡在那个工具上）
+      if (Array.isArray(ev.message?.content) && ev.message.content.some((b: any) => b?.type === 'tool_result')) {
+        for (const b of ev.message.content) if (b?.type === 'tool_result') stepEnd(l, String(b.tool_use_id ?? ''), b.content, !!b.is_error)
+        thinking(l, emp)
+      }
       return
     case 'system':
       if (ev.subtype === 'init' && ev.session_id && ev.session_id !== emp.resumeId) saveEmp(emp.id, { resumeId: ev.session_id })
+      // 接口忙 / 被限流：执行器自己在等着重试（这段时间没有别的输出）
+      else if (ev.subtype === 'api_retry') {
+        const sec = Math.round((Number(ev.retry_delay_ms) || 0) / 1000)
+        l.waitUntil = Date.now() + (Number(ev.retry_delay_ms) || 0) + 60_000
+        setStatus(l, `${emp.name} 在等接口：${ev.error_status === 429 || ev.error === 'rate_limit' ? '被限流' : ev.error_status ? `接口出错（${ev.error_status}）` : '接口没回应'}，第 ${ev.attempt ?? '?'}${ev.max_retries ? `/${ev.max_retries}` : ''} 次重试${sec ? `，${sec} 秒后再试` : ''}`)
+      }
+      // 上下文快满了：执行器在自动压缩（一般一两分钟）
+      else if (ev.subtype === 'status') {
+        l.compacting = ev.status === 'compacting'
+        if (l.compacting) setStatus(l, `${emp.name} 在压缩上下文（这个会话聊得太长了），一般一两分钟…`)
+      } else if (ev.subtype === 'compact_boundary') { l.compacting = false; thinking(l, emp) }
+      return
+    case 'stream_event':
+      onStream(l, emp, ev.event)
       return
     case 'rate_limit_event':
       // 订阅账号的 5 小时 / 本周用量（有变化才报）：记到这个账号上，左边的用量框、挑账号都看它
@@ -997,7 +1110,7 @@ function onClaude(l: Live, emp: Employee, ev: any) {
       if (u) l.ctx = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
       for (const b of m?.content ?? []) {
         if (b.type === 'text') say(l, b.text)
-        else if (b.type === 'tool_use') setStatus(l, toolLine(b.name, b.input))
+        else if (b.type === 'tool_use') { stepStart(l, String(b.id ?? ''), b.name, b.input); setStatus(l, toolLine(b.name, b.input)) }
       }
       return
     }
@@ -1052,9 +1165,13 @@ function onCodex(l: Live, emp: Employee, ev: any) {
       const it = ev.item ?? {}
       const done = ev.type === 'item.completed'
       if (it.type === 'agent_message' && done) say(l, String(it.text ?? ''))
-      else if (it.type === 'command_execution' && !done) setStatus(l, toolLine('Bash', { command: it.command }))
+      // 步骤：命令 / Opero 工具 / 搜网页 开始记一步，完成补上结果
+      if (!done && (it.type === 'command_execution' || it.type === 'mcp_tool_call' || it.type === 'web_search')) stepStart(l, String(it.id ?? ''), it.type === 'command_execution' ? 'Bash' : it.type === 'web_search' ? 'WebSearch' : `mcp__${it.server}__${it.tool}`, it.type === 'command_execution' ? { command: it.command } : it.type === 'web_search' ? { query: it.query } : it.arguments)
+      if (done && (it.type === 'command_execution' || it.type === 'mcp_tool_call' || it.type === 'web_search')) stepEnd(l, String(it.id ?? ''), it.aggregated_output ?? it.result ?? it.error ?? '', it.status === 'failed' || (typeof it.exit_code === 'number' && it.exit_code !== 0))
+      if (it.type === 'command_execution' && !done) setStatus(l, toolLine('Bash', { command: it.command }))
       else if (it.type === 'file_change' && done) setStatus(l, `在改：${(it.changes ?? []).map((c: any) => path.basename(String(c.path))).join('、').slice(0, 80)}`)
       else if (it.type === 'mcp_tool_call' && !done) setStatus(l, toolLine(`mcp__${it.server}__${it.tool}`, it.arguments))
+      else if ((it.type === 'mcp_tool_call' || it.type === 'command_execution' || it.type === 'web_search') && done) thinking(l, emp)
       else if (it.type === 'web_search' && !done) setStatus(l, toolLine('WebSearch', { query: it.query }))
       return
     }
@@ -1125,6 +1242,9 @@ function saveEmp(id: string, patch: Partial<Employee>) {
 function finish(l: Live, code: number | null) {
   finishing.add(l.emp)
   live.delete(l.emp)
+  if (l.watchdog) clearInterval(l.watchdog)
+  for (const st of l.open.values()) { st.t1 = Date.now(); st.result ??= '（这一轮结束时还没回结果）' }
+  lastSteps.set(l.sid, l.steps)
   l.unwatch()
   if (l.idle) { clearTimeout(l.idle); l.idle = undefined }
   setTimeout(() => byToken.delete(l.token), 10_000)
@@ -1181,6 +1301,8 @@ function runSummary(l: Live, ok: boolean, git: string, sessCost: number, d: auto
   const card: Card = { id: uid('c'), type: 'run', v: 1, state: actions.length ? 'open' : 'done', level: 'info', actions,
     data: { ok, stopped: l.stopped, git, ws: w?.id ?? '', before: l.before, after: d?.after ?? '', files: d?.files ?? 0, ins: d?.ins ?? 0, del: d?.del ?? 0, list: d?.list ?? [],
       cost: l.cost, sessionCost: sessCost, tokens: l.tokens, billing: billing(l.exec, l.cred), title: l.ask.replace(/\s+/g, ' ').trim().slice(0, 60),
+      // 这一轮的每一步（点「N 步」展开）：只留短的，免得消息太大
+      steps: l.steps.slice(0, 150).map((x) => ({ n: x.n, label: x.label.slice(0, 120), result: (x.result ?? '').slice(0, 300), err: x.err || undefined, ms: x.t1 ? x.t1 - x.t0 : undefined })),
       // 这一轮新记进「待处理」的条数（会话右下角能看）
       todos: all<Issue>('issues').filter((i) => i.reporter === l.emp && i.first >= (l.t0 ?? Date.now())).length } }
   addMsg(l.sid, { from: l.emp, kind: 'card', card })
@@ -1271,6 +1393,8 @@ export function newTopic(empId: string, note = '—— 新话题：上下文已�
 // ---------- 等你决定的卡片（审核、提问、确认）：工具在等，网页点了按钮就放行 ----------
 export interface PendingAnswer { action: string; answer?: string; verified?: boolean }
 const pending = new Map<string, { runId: string; resolve: (a: PendingAnswer) => void }>()
+/** 这一轮有没有在等主人点卡片（确认 / 选择）：等着是正常的，看门狗不报卡住 */
+export const hasPendingCard = (runId: string) => [...pending.values()].some((p) => p.runId === runId)
 
 /** 预先同意：主人在员工没等到的确认卡上点了「同意」，同一个员工同一件事 30 分钟内再做直接放行（key = 员工 + 标题 + 内容） */
 export const preKey = (emp: string, title: string, detail: string) => crypto.createHash('sha1').update(`${emp}\n${title}\n${detail}`).digest('hex')

@@ -112,6 +112,8 @@ export interface Message {
   at: string
   text?: string
   spinning?: boolean
+  /** 「在干活」那行：这一轮做到第几步 */
+  steps?: number
   file?: { name: string; size: string; ext: string; image?: boolean; /** 图片缩略图（data URL） */ url?: string; w?: number; h?: number }
   card?: Card
 }
