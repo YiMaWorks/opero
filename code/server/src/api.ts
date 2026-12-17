@@ -1362,6 +1362,22 @@ route('POST', '/api/credentials/derive', async (c) => {
   } catch (e) { throw bad((e as Error).message) }
   throw bad('type：db / secret / ssh / deploy / android')
 })
+// 复制一份（给别的项目用）：值、字段都一样，换个名字；员工授权不带过去（要谁用再给）。
+// Opero 开的（库账号、SSH、部署密钥…）复制出来就是普通凭证：删副本不会去库里删账号 / 摘公钥（原来那个还在用）
+route('POST', '/api/credentials/:id/copy', (c) => {
+  const src = get<Credential>('credentials', c.params.id)
+  if (!src) throw new HttpError(404, '没有这个凭证')
+  const val = getSecret(src.id)
+  const names = new Set(all<Credential>('credentials').map((x) => x.name))
+  let name = String(c.body?.name ?? '').trim().slice(0, 80) || `${src.name}（副本）`
+  if (names.has(name)) { let i = 2; while (names.has(`${name} ${i}`)) i++; name = `${name} ${i}` }
+  const { derived: _d, origin: _o, cfg: _c, ...meta } = (src.meta ?? {}) as Record<string, string>
+  const copy: Credential = { ...src, id: uid('cr'), name, meta, test: undefined, usedBy: undefined, updated: new Date().toLocaleString('zh-CN'), hasSecret: val !== undefined }
+  put1('credentials', copy)
+  if (val !== undefined) setSecret(copy.id, val)
+  audit({ via: c.body?.by ? String(c.body.by) : '—', action: 'cred.copy', target: `${src.name} → ${name}`, level: '写', result: '成功', how: '复制（值一样，授权没带过去）' })
+  return { id: copy.id, name }
+})
 route('POST', '/api/credentials/:id/rotate', async (c) => {
   const cr = get<Credential>('credentials', c.params.id)
   if (!cr) throw new HttpError(404, '没有')

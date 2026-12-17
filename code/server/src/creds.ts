@@ -63,6 +63,29 @@ async function testWxMini(m: Record<string, string>, secret: string): Promise<Te
   return { ok: false, msg: `微信说：${j.errcode ?? r.status} ${j.errmsg ?? ''}`.trim() }
 }
 
+/** 网易有道智云：用应用 ID + 应用密钥按 v3 签名请求一次文本翻译（hello → 中文），看 errorCode */
+async function testYoudao(m: Record<string, string>, secret: string): Promise<TestResult> {
+  let p: Record<string, string> = {}
+  try { p = JSON.parse(secret) } catch { p = { appSecret: secret } }
+  const appKey = (m.appKey ?? '').trim()
+  if (!appKey || !p.appSecret) return { ok: false, msg: '要填应用 ID 和应用密钥' }
+  const q = 'hello'
+  const salt = crypto.randomUUID()
+  const curtime = String(Math.floor(Date.now() / 1000))
+  const input = q.length <= 20 ? q : `${q.slice(0, 10)}${q.length}${q.slice(-10)}`
+  const sign = crypto.createHash('sha256').update(appKey + input + salt + curtime + p.appSecret).digest('hex')
+  const r = await fetch('https://openapi.youdao.com/api', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ q, from: 'en', to: 'zh-CHS', appKey, salt, sign, signType: 'v3', curtime }), signal: AbortSignal.timeout(15_000) })
+  const j = (await r.json().catch(() => ({}))) as { errorCode?: string; translation?: string[] }
+  const key = p.apiKey ? '；APIkey 也存好了' : '；没填 APIkey（用到它的接口才要）'
+  const code = String(j.errorCode ?? r.status)
+  if (code === '0') return { ok: true, msg: `应用 ID 和应用密钥对，翻译试了一下：hello → ${j.translation?.[0] ?? '…'}${key}` }
+  // 110：有道先看服务、后验签名——这个应用没绑文本翻译，密钥对不对验不出来（应用 ID 是对的）
+  if (code === '110') return { ok: true, msg: `应用 ID 对；这个应用没绑「文本翻译」服务，Opero 只能用翻译接口验密钥，所以应用密钥对不对没验出来（用的时候才知道）。想验就在有道控制台给这个应用加上文本翻译${key}` }
+  if (code === '401') return { ok: true, msg: `应用 ID 和应用密钥对，但账户欠费了：充值后才能调接口${key}` }
+  const why: Record<string, string> = { '108': '应用 ID 不对', '202': '签名不对：应用密钥和应用 ID 不是一对（复制时多了空格？）', '111': '开发者账号无效', '206': '这台机器的时间不准（差太多会被拒）', '411': '调得太频繁，被限流了，等一会再测', '412': '长请求太频繁，等一会再测' }
+  return { ok: false, msg: `有道说：${why[code] ?? `错误码 ${code}`}` }
+}
+
 const partsOf = (secret: string): Record<string, string> => { try { return JSON.parse(secret) } catch { return {} } }
 const pemKey = (k: string, type: 'private' | 'public') => {
   const t = k.trim()
@@ -116,7 +139,7 @@ export async function testCred(c: Pick<Credential, 'group' | 'kind' | 'meta' | '
       case '数据库': return await testDb(c.kind, m, c.user ?? '', secret)
       case '代码仓库': return await gitWhoami(c.kind, m, secret)
       case '云账号': return await testCloud(c.kind, m, secret)
-      case 'AI': return await testAi(c.kind, m, secret)
+      case 'AI': if (c.kind === '网易有道智云') return await testYoudao(m, secret); return await testAi(c.kind, m, secret)
       case '支付': if (c.kind === '微信支付') return await testWxPay(m, secret); if (c.kind === '支付宝') return await testAlipay(m, secret); return { ok: true, msg: '这一类不用测试：用的时候才知道对不对' }
       case '服务器': return await testSsh(c.kind, m, c.user ?? '', secret)
       case '其它':

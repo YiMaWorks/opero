@@ -279,7 +279,7 @@ export const CRED_META: CredGroupMeta[] = [
   },
   {
     group: 'AI',
-    desc: '模型的 API Key（按量计费）；员工用的 Claude Code / Codex 在「AI 执行器」里登录，不在这里',
+    desc: 'AI 模型和 AI 服务（翻译、OCR、语音…）的 Key，按量计费；员工用的 Claude Code / Codex 在「AI 执行器」里登录，不在这里',
     types: (
       [
         ['Anthropic', 'https://console.anthropic.com/settings/keys', 'sk-ant-…'],
@@ -301,6 +301,25 @@ export const CRED_META: CredGroupMeta[] = [
         steps: ['点上面的按钮，登录（没有账号先注册，按量付费的要先充值或绑卡）', '新建一个 API Key，名字填 Opero', '复制这个 Key（很多平台只显示这一次），贴到下面，点「测试连接」'],
       },
     })).concat([{
+      // 网易有道智云（翻译、OCR、语音…）：应用 ID 是普通字段；应用密钥、APIkey 加密存在一起（员工用 {{secret:名字.appSecret}} / {{secret:名字.apiKey}}）
+      kind: '网易有道智云', label: '网易有道智云（翻译 / OCR / 语音）', testable: true,
+      fields: [{ key: 'appKey', label: '应用 ID', placeholder: '16 位字母数字', hint: '控制台「应用总览」里的「应用ID」' }],
+      secret: { label: '应用密钥' },
+      parts: [
+        { key: 'appSecret', label: '应用密钥', hint: '「应用总览」里「应用密钥」那列点复制（签名用）' },
+        { key: 'apiKey', label: 'APIkey', optional: true, hint: '「应用总览」里「APIkey」那列点复制（有的新接口用它，用不到可以不填）' },
+      ],
+      guide: {
+        link: { label: '打开有道智云控制台', url: 'https://ai.youdao.com/console/' },
+        steps: [
+          '登录 ai.youdao.com 控制台，进「业务指南 → 应用总览」',
+          '没有应用就先「创建应用」，把要用的服务（文本翻译、OCR、语音合成…）绑到这个应用上，接入方式选 API',
+          '把「应用ID」填到下面，「应用密钥」「APIkey」各点一下复制按钮贴进来',
+          '点「测试连接」：用应用 ID 和应用密钥签一次翻译请求验证（这个应用没绑文本翻译的话，只能验出应用 ID 对不对）',
+          '员工用的时候写 {{secret:凭证名字.appSecret}}、{{secret:凭证名字.apiKey}}；应用 ID 员工能看到',
+        ],
+      },
+    }, {
       kind: 'OpenAI 兼容（中转 / 自建）', testable: true, fields: [{ key: 'base', label: '接口地址', placeholder: 'https://api.example.com/v1', hint: '到 /v1 为止（Opero 会请求 地址/models 来测试）' }],
       secret: { label: 'API Key' },
       guide: { steps: ['向你的中转服务 / 自建网关要接口地址和 Key', '接口要兼容 OpenAI 的格式（有 /v1/models、/v1/chat/completions）', '填好点「测试连接」'] },

@@ -83,6 +83,15 @@ interface Live {
   stream?: { kind: 'thinking' | 'text' | 'tool'; name?: string; chars: number; head: string }
   /** 状态最后一次正常更新写的什么（看门狗提示里说「上一步」） */
   lastAct?: string
+  /** AI 已经答完这一轮（收到 stop_reason=end_turn）：之后执行器还没结束 = 它在收尾 / 等后台任务，不是在等 AI */
+  answered?: boolean
+  /** 主人在「AI 已经答完」之后点了停止：算做完了，不标「没做完」 */
+  doneEarly?: boolean
+  /** 执行器说在等的后台任务（stderr 的 Waiting for background work…） */
+  bgWait?: string
+  /** 这一轮已经收尾了（报了结果 / 答完了等不到结果）：进程可能还在等后台任务，留着不硬杀；之后的输出只把说的话放进聊天 */
+  finished?: boolean
+  doneTimer?: ReturnType<typeof setTimeout>
   lastStreamAt?: number
   /** 接口忙在重试：等到这个时间；在压缩上下文 */
   waitUntil?: number
@@ -119,6 +128,8 @@ function stepEnd(l: Live, id: string, result: unknown, err?: boolean) {
 }
 
 const live = new Map<string, Live>()
+/** 这一轮已经收尾、但执行器进程还没退的（多半在等它后台起的任务）：这个员工下一轮开始前停掉它 */
+const lingering = new Map<string, Live>()
 /** 进程还在起（第一次要先看执行器支不支持 --effort）：这时来的话先攒着，起好了再交过去 */
 const booting = new Map<string, { text: string; files: Attachment[] }[]>()
 const stopEarly = new Set<string>()
@@ -628,6 +639,7 @@ function rules(emp: Employee, cwd: string, ws: Workspace | undefined, host: stri
 - 编译的细节：build_info 看现在怎么编；顺序是写好 deploy/build.sh（把要发的东西放进 out/）和包里的 deploy.sh → 提交推送 → build_set → build_generate（云效、GitHub Actions、GitLab CI、Jenkins）→ build_try → build_status 看日志改到编通。建流水线、试编译、建发布目标都不用问主人；发生产要主人确认。在哪编默认「自动」：编译那台资源够就本地编，不够走流水线；不要自己在服务器上硬跑大编译（Android、Docker 这类）。
 - App 的安装包（apk / aab / ipa / dmg / msix / exe / AppImage…）放进项目的「安装包」：每个项目按端（android / ios / mac / windows / linux）× 渠道（test 测试 / prod 正式）一格，每格只留最新一个。发布目标用 release_target_set 的 package（比如 android:test）就会编完签好自动放进去；自己打的用 package_upload；package_list 看现在各格是什么，package_get 拿到自己目录，要给测试同事装就 package_share 出下载链接（扫码能装安卓包）。安卓包要先签名（发布目标选签名证书，或者 sign_package）。打出新包就放进去，不用问主人。
 - Opero 给自己发版（发布目标就是 Opero 跑的那台、部署脚本会重启 Opero）：发布中途 Opero 会跟着重启，健康检查和回滚走不完——这种先告诉主人，用别的发布渠道或者在部署脚本里把重启放到最后、用 systemd-run 之类脱离出去。
+- 后台任务：要一直跑的服务（开发服务器、监听、隧道）用「nohup 命令 > 日志 2>&1 &」自己放到后台，别用执行器的「后台运行」；编译、测试这类等它跑完、看完结果再说完——用执行器的后台运行起的任务没结束，这一轮就一直结束不了，主人那边会一直显示在干活。
 - 项目的「待处理」：发现了但这一轮不做的事（代码里的问题、优化建议、要主人定的、没做完的部分、线上问题）都用 issue_report 记进去（kind 选对，detail 写清楚在哪、怎么改；好几条用 items 一次记），不要只在聊天里提一句——聊天会被错过。主人在会话右下角「待处理」里处理；交给你修的做完用 issue_update 标 fixed、note 写一句做了什么；让你「先查」的只查不改（不改代码、不动服务器和数据），查完用 issue_update status=checked 写原因和建议，改不改主人定；issue_list 看现在有哪些。
 - 要主人在几个方案里选，用 ask_owner；做不可撤销或影响生产的事之前用 confirm；要给主人看结构化的结果用 send_card；要把文件或图片发给主人用 send_file。
 - 权限：my_permissions 看 Opero 里有哪些凭证 / 域名、哪些给了你；要用没给你的就 request_permission（写清楚为什么），别让主人自己去员工资料里勾。申请、确认这类卡片不过期：主人没回就先做别的，主人点了 Opero 会告诉你。
@@ -820,6 +832,9 @@ function start(emp: Employee, text: string, files: Attachment[]) {
   const begin = async () => {
     let proc: ChildProcess
     let replay = false
+    // 上一轮已经收尾、进程还在等后台任务的：开新一轮前停掉（两个进程不能同时续一个会话）
+    const old = lingering.get(emp.id)
+    if (old) { lingering.delete(emp.id); killTree(old.proc) }
     // 记忆仓库（没有就建、Opero 管的那段对一遍）和项目（拉到最新）
     // 项目员工：记忆就是项目的 docs/，不另建
     if (!ws) step('在准备记忆…')
@@ -949,6 +964,7 @@ function start(emp: Employee, text: string, files: Attachment[]) {
       if (idle < STALL_MS || l.open.size || l.compacting || (l.waitUntil ?? 0) > Date.now() || hasPendingCard(l.runId)) return
       const long = idle >= 60_000 ? `${Math.round(idle / 60_000)} 分钟` : `${Math.round(idle / 1000)} 秒`
       const prev = l.lastAct ? `上一步：${l.lastAct.replace(new RegExp(`^${emp.name}\\s*`), '').slice(0, 40)}。` : ''
+      if (l.answered) { setStatus(l, `AI 已经答完 ${long}了，执行器还没结束：${l.bgWait ? `在等它在后台跑的任务结束：${l.bgWait}` : '多半在等它在后台起的任务（编译、开发服务器、子任务…）结束'}。不想等就点「停止」，回答不会丢，这一轮算做完`, true); return }
       // 两种可能分不出来：在深度思考（思考过程不一定报出来）、或者和接口的连接卡住了（Claude Code 等满 10 分钟自己重连）。照实说，给出怎么办
       setStatus(l, `${emp.name} 已经 ${long}没收到 AI 的新内容。${prev}AI 可能在深度思考，也可能连接卡住了（10 分钟会自己重连）；不想等就点「停止」，再说「继续」`, true)
     }, Math.min(30_000, STALL_MS / 2))
@@ -972,6 +988,9 @@ function start(emp: Employee, text: string, files: Attachment[]) {
     proc.stderr!.on('data', (b) => {
       const t = String(b)
       for (const line of t.split('\n')) if (line.startsWith('[opero] ')) system(l.sid, line.slice(8)) // Agent 那边的提醒（内存上限）
+      // Claude Code 答完了，但员工在后台起的任务（后台命令、子任务…）还在跑：它要等这些结束才算这一轮完（只在 stderr 说一句）
+      const bg = /Waiting for background work to finish(?: \((.*?)\))?\./.exec(t)
+      if (bg) { l.bgWait = bg[1] ? scrub(bg[1], l.secrets).slice(0, 80) : '后台任务'; setStatus(l, `AI 已经答完，在等它在后台跑的任务结束：${l.bgWait}。不想等就点「停止」，回答不会丢，这一轮算做完`) }
       l.stderr = (l.stderr + t).slice(-4000)
     })
     proc.on('error', (e) => { l.stderr += `\n${e.message}` })
@@ -993,6 +1012,8 @@ function start(emp: Employee, text: string, files: Attachment[]) {
       l.waitUntil = undefined // 有新输出了：不在等接口了（真还在重试，api_retry 会再设）
       let ev: any
       try { ev = JSON.parse(line) } catch { return }
+      // 这一轮已经收尾了（进程在等后台任务）：后台任务结束后它要是又说了话，照样放进聊天；别的不管
+      if (l.finished) { if (ev.type === 'assistant') for (const b of ev.message?.content ?? []) if (b?.type === 'text') say(l, b.text); return }
       try { (kind === 'claude' ? onClaude : kind === 'kimi' ? onKimi : kind === 'minimax' ? onMiniMax : onCodex)(l, emp, ev) } catch (e) { console.error('解析执行器输出出错', e) }
     })
     proc.on('close', (code) => finish(l, code))
@@ -1016,7 +1037,7 @@ function thinking(l: Live, emp: Employee) {
 }
 /** 状态分两种：等 AI（AI 在想 / 写 / 接口重试 / 压缩上下文 / 很久没新内容）、处理中（我们这边在做事：跑命令、看改文件、用 Opero 的功能、提交代码）。
  *  工具那几种说法（toolLine）、提交推送是「处理中」，带员工名字开头的（「沐晴 在想…」）是「等 AI」 */
-const WORK_RE = /^(在用 |在跑命令|在看|在改|在写|在搜|在找文件|在列计划|派了个子任务|在提交)/
+const WORK_RE = /^(在用 |在跑命令|在看|在改|在写|在搜|在找文件|在列计划|派了个子任务|在提交|AI 已经答完)/
 function setStatus(l: Live, text: string, stall = false) {
   if (!stall) l.lastAct = text
   // 记下正在用的工具（「在用 Opero：kb_save · …」→ kb_save；「在跑命令：…」→ 命令）：用完后状态写「刚用完 …」
@@ -1059,10 +1080,22 @@ function endInput(l: Live) {
   l.proc.stdin!.end()
 }
 
+/** AI 答完了这一轮（end_turn）：状态别再挂「在写回复…」；之后执行器还没报结束，就是它在收尾 / 等后台任务 */
+function answeredNow(l: Live) {
+  if (l.answered) return
+  l.answered = true
+  l.stream = undefined
+  setStatus(l, 'AI 已经答完，在收尾…')
+  // 答完了 30 秒还没报结果、也没有新动静、没有等着读的话（执行器在等后台任务）：先收尾
+  const at = Date.now()
+  setTimeout(() => { if (l.answered && !l.finished && l.lastEvt <= at + 1000 && l.pending === 0 && !l.open.size) finishEarly(l, 'answered') }, 30_000).unref?.()
+}
 /** 边写边报（--include-partial-messages 的 stream_event）：在想 / 在写回复 / 在准备工具的参数，最多 1.5 秒更新一次状态 */
 function onStream(l: Live, emp: Employee, e: any) {
   if (!e?.type) return
+  if (e.type === 'message_delta' && e.delta?.stop_reason === 'end_turn') { answeredNow(l); return }
   if (e.type === 'content_block_start') {
+    l.answered = false
     const b = e.content_block ?? {}
     l.stream = b.type === 'tool_use' ? { kind: 'tool', name: b.name, chars: 0, head: '' } : b.type === 'thinking' || b.type === 'redacted_thinking' ? { kind: 'thinking', chars: 0, head: '' } : b.type === 'text' ? { kind: 'text', chars: 0, head: '' } : undefined
     l.lastStreamAt = 0
@@ -1125,6 +1158,7 @@ function onClaude(l: Live, emp: Employee, ev: any) {
       return
     case 'assistant': {
       const m = ev.message
+      if (m?.stop_reason === 'end_turn' && !(m.content ?? []).some((b: any) => b?.type === 'tool_use')) setTimeout(() => answeredNow(l), 0) // 先把这段话说出去再改状态
       const u = m?.usage
       if (u) l.ctx = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
       for (const b of m?.content ?? []) {
@@ -1150,7 +1184,8 @@ function onClaude(l: Live, emp: Employee, ev: any) {
       }
       l.said = 0
       if (!l.replay) l.pending = Math.max(0, l.pending - 1)
-      if (l.pending === 0) { endInput(l); return }
+      // 报了结果、没有等着读的话：这一轮就是做完了。关输入；进程 3 秒内没退（多半在等后台任务）就先收尾，不让主人干等
+      if (l.pending === 0) { endInput(l); if (l.doneTimer) clearTimeout(l.doneTimer); l.doneTimer = setTimeout(() => finishEarly(l, 'result'), 3000); return }
       // 还有没读的话：执行器会马上另起一轮（立刻有 system init）。10 秒一点动静都没有，说明插的话已经并进刚才那一轮做完了，收尾，别一直挂着「在看你插的话」
       setStatus(l, `${emp.name} 在看你插的话…`)
       const seen = l.activity
@@ -1258,7 +1293,19 @@ function saveEmp(id: string, patch: Partial<Employee>) {
   emit({ t: 'put', coll: 'employees', item: next })
 }
 
+/** 这一轮先收尾，不等进程退出（照 KidLock：认「报了结果」为结束）：进程留着等它的后台任务，下一轮开始前停掉 */
+function finishEarly(l: Live, why: 'result' | 'answered') {
+  if (l.finished || l.stopped) return
+  if (why === 'answered' && !l.ok) l.ok = true // 答完了只是等不到结果：算做完
+  endInput(l) // 关输入：它等完后台任务自己会退
+  lingering.set(l.emp, l)
+  finish(l, 0)
+}
 function finish(l: Live, code: number | null) {
+  if (l.doneTimer) { clearTimeout(l.doneTimer); l.doneTimer = undefined }
+  // 已经提前收尾过：进程这才退出，清掉记录就行
+  if (l.finished) { if (lingering.get(l.emp) === l) lingering.delete(l.emp); return }
+  l.finished = true
   finishing.add(l.emp)
   live.delete(l.emp)
   if (l.watchdog) clearInterval(l.watchdog)
@@ -1275,6 +1322,7 @@ function finish(l: Live, code: number | null) {
   if (l.ok && !l.stopped && (l.exec === 'claude' || l.exec === 'codex')) kvSet('aiOkHost', { ...kvGet<Record<string, string>>('aiOkHost', {}), [l.exec]: l.host })
   if (emp) budgetWarn(emp, l.sid)
   // 收尾：记忆仓库提交、项目提交推送，做完再放下一条排队的（免得两轮同时动 git）
+  if (l.doneEarly) { l.ok = true; l.stopped = false } // 答完了才停的：算做完
   const ok = l.ok && !l.stopped
   ;(async () => {
     if (!emp) return
@@ -1394,10 +1442,12 @@ export function stop(empId: string): boolean {
     system(sessionFor(empId).id, '你让员工停下了')
     return true
   }
+  // AI 已经答完、执行器只是在收尾 / 等后台任务：停下算这一轮做完了（不标「没做完」）
+  if (l.answered) l.doneEarly = true
   l.stopped = true
   cancelPending(l.runId, '你让员工停下了')
   killTree(l.proc)
-  system(l.sid, '你让员工停下了')
+  system(l.sid, l.answered ? '不等了：AI 已经答完，这一轮算做完（它在后台起的任务一起停了）' : '你让员工停下了')
   return true
 }
 

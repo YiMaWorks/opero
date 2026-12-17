@@ -253,6 +253,13 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps, req, dyn
     const r = await call<{ ok: boolean; note?: string }>('DELETE', `/api/credentials/${existing.id}${remote ? '?cleanup=1' : ''}`)
     if (r) { toast(r.note ? `已删除：${r.note}` : '已删除'); nav.back() }
   }
+  const copyCred = async () => {
+    if (!existing) return
+    const name = prompt('副本叫什么？（比如写上给哪个项目用）', `${existing.name}（副本）`)
+    if (name === null) return
+    const r = await call<{ id: string; name: string }>('POST', `/api/credentials/${existing.id}/copy`, { name: name.trim() || undefined }, '已复制')
+    if (r) nav.push({ page: 'credentialEdit', params: { id: r.id } })
+  }
   // Opero 开的（派生凭证）：换密码 / 换值（库账号在库里一起改）
   const rotate = async () => {
     if (!existing || !confirm(dbAcct ? `给「${existing.name}」换个新密码？库里一起改；用旧密码的服务（.env 里的）要马上改成新的，不然连不上` : existing.meta?.derived === 'secret' ? `给「${existing.name}」换个新值？用旧值的地方要马上改` : `给「${existing.name}」换一对新密钥？旧的马上摘掉，用旧私钥的机器要换成新的`)) return
@@ -404,6 +411,16 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps, req, dyn
         {existing && (
           <Section title="明文">
             <Row title={shown !== null ? <span className="mono small" data-no-i18n="">{shown || '（空）'}</span> : '••••••••••••'} right={<button className="btn default sm" onClick={reveal}>{shown !== null ? '隐藏' : '查看'}</button>} />
+          </Section>
+        )}
+        {/* 复制一份给别的项目用：值一样，换个名字；员工授权不带过去（要谁用再在员工那边勾） */}
+        {existing && (
+          <Section title="复制">
+            <Row title="复制一份" sub="值和字段都一样，换个名字给别的项目用；员工授权不带过去" right={<button className="btn default sm" onClick={copyCred}>复制</button>} />
+          </Section>
+        )}
+        {existing && (
+          <Section>
             <Row title="删掉这个凭证" danger onClick={remove} />
           </Section>
         )}
