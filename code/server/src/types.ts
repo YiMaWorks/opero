@@ -102,6 +102,8 @@ export interface Message {
   spinning?: boolean
   /** 「在干活」那行：这一轮做到第几步了（点开看每一步：GET /api/sessions/:id/steps） */
   steps?: number
+  /** 「在干活」那行现在是哪种：ai = 在等 AI 返回（想 / 写 / 接口重试 / 压缩）；work = 我们这边在处理（跑命令、用 Opero 的功能…） */
+  phase?: 'ai' | 'work'
   file?: { name: string; size: string; ext: string; image?: boolean; url?: string; w?: number; h?: number }
   card?: Card
 }

@@ -114,6 +114,8 @@ export interface Message {
   spinning?: boolean
   /** 「在干活」那行：这一轮做到第几步 */
   steps?: number
+  /** 那行现在是：ai = 等 AI 返回；work = 我们这边在处理 */
+  phase?: 'ai' | 'work'
   file?: { name: string; size: string; ext: string; image?: boolean; /** 图片缩略图（data URL） */ url?: string; w?: number; h?: number }
   card?: Card
 }

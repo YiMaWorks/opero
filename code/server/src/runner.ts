@@ -81,6 +81,8 @@ interface Live {
   lastEvt: number
   /** 正在边写边报的那一块（--include-partial-messages）：在想 / 在写回复 / 在准备工具的参数，写了多少 */
   stream?: { kind: 'thinking' | 'text' | 'tool'; name?: string; chars: number; head: string }
+  /** 状态最后一次正常更新写的什么（看门狗提示里说「上一步」） */
+  lastAct?: string
   lastStreamAt?: number
   /** 接口忙在重试：等到这个时间；在压缩上下文 */
   waitUntil?: number
@@ -796,7 +798,8 @@ function start(emp: Employee, text: string, files: Attachment[]) {
   // 开工准备每一步都写在状态上（卡住时看得出卡在哪）；6 分钟还没起来就放弃这一轮，不让「在想…」一直挂着
   let lastStep = '在想…'
   let aborted = false
-  const step = (t: string) => { if (aborted) return; lastStep = t; patchMsg(status.id, { text: `${emp.name} ${t}` }); patchSession(s.id, { working: t }) }
+  // 开工准备（拉代码、起执行器）是我们这边在处理；「在想…」是等 AI
+  const step = (t: string) => { if (aborted) return; lastStep = t; patchMsg(status.id, { text: `${emp.name} ${t}`, phase: /^在想/.test(t) ? 'ai' : 'work' }); patchSession(s.id, { working: t }) }
   const abort = (why: string, requeue: boolean) => {
     if (aborted) return
     aborted = true
@@ -944,7 +947,10 @@ function start(emp: Employee, text: string, files: Attachment[]) {
     l.watchdog = setInterval(() => {
       const idle = Date.now() - l.lastEvt
       if (idle < STALL_MS || l.open.size || l.compacting || (l.waitUntil ?? 0) > Date.now() || hasPendingCard(l.runId)) return
-      setStatus(l, `${emp.name} 已经 ${idle >= 60_000 ? `${Math.round(idle / 60_000)} 分钟` : `${Math.round(idle / 1000)} 秒`}没有任何动静（没在用工具，也没在等接口）：可能卡住了，可以点「停止」，再说「继续」`)
+      const long = idle >= 60_000 ? `${Math.round(idle / 60_000)} 分钟` : `${Math.round(idle / 1000)} 秒`
+      const prev = l.lastAct ? `上一步：${l.lastAct.replace(new RegExp(`^${emp.name}\\s*`), '').slice(0, 40)}。` : ''
+      // 两种可能分不出来：在深度思考（思考过程不一定报出来）、或者和接口的连接卡住了（Claude Code 等满 10 分钟自己重连）。照实说，给出怎么办
+      setStatus(l, `${emp.name} 已经 ${long}没收到 AI 的新内容。${prev}AI 可能在深度思考，也可能连接卡住了（10 分钟会自己重连）；不想等就点「停止」，再说「继续」`, true)
     }, Math.min(30_000, STALL_MS / 2))
     l.watchdog.unref?.()
     // 内存上限（这台的规矩）：本机在这里看着，远程由 Agent 看着、超了在 stderr 里说一句
@@ -1008,12 +1014,16 @@ function thinking(l: Live, emp: Employee) {
   const was = l.lastTool ? `（${l.lastTool}）` : ''
   setStatus(l, `${emp.name} 在想…${was}`)
 }
-function setStatus(l: Live, text: string) {
+/** 状态分两种：等 AI（AI 在想 / 写 / 接口重试 / 压缩上下文 / 很久没新内容）、处理中（我们这边在做事：跑命令、看改文件、用 Opero 的功能、提交代码）。
+ *  工具那几种说法（toolLine）、提交推送是「处理中」，带员工名字开头的（「沐晴 在想…」）是「等 AI」 */
+const WORK_RE = /^(在用 |在跑命令|在看|在改|在写|在搜|在找文件|在列计划|派了个子任务|在提交)/
+function setStatus(l: Live, text: string, stall = false) {
+  if (!stall) l.lastAct = text
   // 记下正在用的工具（「在用 Opero：kb_save · …」→ kb_save；「在跑命令：…」→ 命令）：用完后状态写「刚用完 …」
   const m = /^在用 Opero：([\w-]+)|^(在跑命令|在看网页|在搜网页|在找文件|在看|在改|在写|在搜)/.exec(text)
   const DONE: Record<string, string> = { 在跑命令: '命令跑完了', 在看: '看完了', 在改: '改完了', 在写: '写完了', 在搜: '搜完了', 在找文件: '找完了', 在看网页: '网页看完了', 在搜网页: '搜完了' }
   if (m) l.lastTool = m[1] ? `刚用完 ${m[1]}` : DONE[m[2]]
-  patchMsg(l.statusId, { text, steps: l.steps?.length || undefined })
+  patchMsg(l.statusId, { text, steps: l.steps?.length || undefined, phase: WORK_RE.test(text) ? 'work' : 'ai' })
   patchSession(l.sid, { working: text.slice(0, 40) })
 }
 
@@ -1024,11 +1034,20 @@ function say(l: Live, text: string) {
   empSays(l.emp, { kind: 'text', text: t }, t)
 }
 
+/** 常用的 Opero 工具说成人话（状态里「处理中：在用 Opero：存知识库（kb_save）」） */
+const OPERO_ZH: Record<string, string> = {
+  kb_save: '存知识库', kb_search: '查知识库', kb_get: '看知识库', server_exec: '在服务器上跑命令', file_write: '改服务器上的文件', log_scan: '看日志', log_register: '登记日志',
+  db_query: '查数据库', database_schema: '看表结构', git_sync: '同步代码', switch_branch: '切分支', pr_create: '提合并请求', pr_status: '看合并请求',
+  release_publish: '发布', release_status: '看发布结果', release_list: '看发布目标', release_target_set: '配发布目标', build_try: '试编译', build_status: '看编译结果', build_set: '配编译', build_generate: '生成流水线', build_info: '看编译设置',
+  issue_report: '记待处理', issue_update: '更新待处理', issue_list: '看待处理', send_file: '发文件给你', send_card: '发卡片给你', ask_owner: '问你', confirm: '等你确认', approve: '等你批准',
+  request_credential: '申请凭证', request_permission: '申请权限', list_servers: '看服务器', list_credentials: '看凭证', list_databases: '看数据库', setup_info: '看接入情况',
+  delegate: '转给别的员工', list_employees: '看员工', image_generate: '生图', package_upload: '传安装包', package_share: '分享安装包', schedule_set: '配定时任务', project_config: '改项目配置', cred_create: '开凭证',
+}
 function toolLine(name: string, input: any): string {
   const pick = input && (input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.query ?? input.description ?? input.server)
   const short = typeof pick === 'string' ? pick.replace(/\s+/g, ' ').slice(0, 80) : ''
   const label: Record<string, string> = { Bash: '在跑命令', Read: '在看', Edit: '在改', Write: '在写', MultiEdit: '在改', Grep: '在搜', Glob: '在找文件', WebFetch: '在看网页', WebSearch: '在搜网页', TodoWrite: '在列计划', Task: '派了个子任务' }
-  if (name.startsWith('mcp__opero__')) return `在用 Opero：${name.slice(12)}${short ? ' · ' + short : ''}`
+  if (name.startsWith('mcp__opero__')) { const t = name.slice(12); return `在用 Opero：${OPERO_ZH[t] ? `${OPERO_ZH[t]}（${t}）` : t}${short ? ' · ' + short : ''}` }
   return `${label[name] ?? `在用 ${name}`}${short ? '：' + short : ''}`
 }
 

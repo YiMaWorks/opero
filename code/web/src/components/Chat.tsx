@@ -770,6 +770,8 @@ function MessageView({ m, flash, foot, owner, showTime, onCardAction, onMenu, on
           <div className="msg-col">
             <div className="bubble typing">
               <span className="typing-dots"><i /><i /><i /></span>
+              {/* 分清是在等 AI 回结果，还是我们这边在处理（跑命令、用 Opero 的功能…） */}
+              <span className={'typing-phase ' + (m.phase === 'work' ? 'work' : 'ai')}>{m.phase === 'work' ? '处理中' : '等 AI'}</span>
               <span className="typing-what">{what || '在想…'}</span>
               <Since key={what} />
               {/* 这一轮做到第几步：点开看每一步（用了什么、结果、用时） */}
