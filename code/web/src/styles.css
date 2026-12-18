@@ -2256,3 +2256,10 @@ button.run-pill.wait:hover { filter: brightness(.95); text-decoration: underline
 .typing-phase { flex: none; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; margin-right: 6px; white-space: nowrap; }
 .typing-phase.ai { background: var(--primary-soft); color: var(--primary); }
 .typing-phase.work { background: rgba(18, 183, 106, .12); color: var(--ok, #12B76A); }
+/* 聊天别被撑宽（手机上会整片左右滑）：消息区不横向滚；气泡最宽到一列；长链接 / 长路径能断开；代码块、表格在自己里面横着滚 */
+.msgs { overflow-x: hidden; }
+.msg-col > * { max-width: 100%; min-width: 0; }
+.bubble { overflow-wrap: break-word; min-width: 0; }
+.md { min-width: 0; max-width: 100%; }
+.md pre { max-width: 100%; }
+.md table { display: block; max-width: 100%; overflow-x: auto; }
