@@ -22,6 +22,10 @@ export interface Employee {
   model: string
   effort: Effort
   approval: Approval
+  /** 少确认：开发 / 测试直接做（审核方式「自动」）；生产的确认卡多一个「同意，2 小时内同类不再问」（trust.ts） */
+  lessAsk?: boolean
+  /** 少确认下主人放过的同类操作：key 同类、label 给人看、until 到点失效 */
+  trust?: { key: string; label: string; until: number }[]
   notify: 'all' | 'decide' | 'none'
   bg?: string
   avatarImg?: string

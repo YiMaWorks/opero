@@ -308,6 +308,8 @@ function ConfirmCard({ card, onAction, cls }: { card: Card; onAction: OnAction; 
           {show && <pre className="sql mono confirm-detail" data-no-i18n="">{detail}</pre>}
         </div>
       )}
+      {/* 员工开着「少确认」：说清楚「同类」指什么 */}
+      {open && (d.scope as { label?: string } | undefined)?.label && <p className="confirm-who">{`点「同类不再问」：2 小时内「${(d.scope as { label: string }).label}」直接做，员工资料里能收回`}</p>}
       {open && <input className="confirm-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="补一句（可以不写）：比如「不行，先备份再做」「可以，但只改测试的」" />}
       {open ? <Actions card={card} onAction={(c, a) => onAction(c, a, note.trim() ? { answer: note.trim() } : undefined)} /> : <Done card={card} />}
     </div>

@@ -51,6 +51,8 @@ export interface Employee {
   model: string
   effort: Effort
   approval: Approval
+  lessAsk?: boolean // 少确认：开发 / 测试直接做；生产卡片多「同意，2 小时内同类不再问」
+  trust?: { key: string; label: string; until: number }[] // 少确认下放过的同类（到点失效）
   contextUsed?: number // 上下文用了多少（%）
   // 聊天设置（像微信给每个联系人设）：头像、名字、背景、提醒
   avatarImg?: string // 上传的头像（data URL），有就优先用；没有用 avatar 字 / 表情 + color

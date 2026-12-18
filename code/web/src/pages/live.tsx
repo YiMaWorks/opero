@@ -9,7 +9,7 @@ import { Mark, Wordmark } from '../components/brand'
 import { Empty, Field, InlineText, Meter, PageHeader, Row, Section, Segmented, Sheet, Stat, StatusDot, Table, Tag, Toggle } from '../components/ui'
 import { IconCheck, IconChevron, IconPlus } from '../components/icons'
 import { Markdown } from '../components/Markdown'
-import { WorkSheet } from '../components/WorkSheet'
+import { LessAskRows, WorkSheet } from '../components/WorkSheet'
 import { EditableAvatar } from '../components/AvatarPicker'
 import { EgressSection } from '../components/Egress'
 import { FolderGit2, GitCommitHorizontal, HardDrive, KeyRound, MessageCircle, Trash2 } from 'lucide-react'
@@ -1463,6 +1463,7 @@ export function LiveEmployeePage({ params, nav }: PageProps) {
         <Section title="work">
           <Row title={`${e.executor} · ${e.model}`} sub={`思考${effortLabel(e.effort)} · 审核${approvalLabel(e.approval)}`} chevron onClick={() => setWork(true)}
             right={<span className={'emp-ctx' + ((e.contextUsed ?? 0) >= 80 ? ' hot' : '')} title="上下文用了多少（满了它会自己压缩）"><i><b style={{ width: `${Math.min(100, e.contextUsed ?? 0)}%` }} /></i>{`${e.contextUsed ?? 0}%`}</span>} />
+          <LessAskRows emp={e} />
         </Section>
         {/* 在哪干活：只留服务器、项目；工作目录、记忆（docs/）是员工自己的事，不摆（docs/规范/界面.md 原则 11） */}
         <Section title="在哪干活">

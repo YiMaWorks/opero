@@ -7,7 +7,7 @@ import { call } from '../live'
 import { LIVE } from '../mode'
 import { ExecPicker, type ClaudeAccount } from './ExecutorSetup'
 import { APPROVALS, EFFORTS, execKind, execName, modelsFor, type ExecName } from '../work'
-import { Meter, Segmented, Sheet } from './ui'
+import { Meter, Row, Segmented, Sheet, Toggle } from './ui'
 
 /** 一行一项：左边名字、右边选；思考方式、审核方式下面一行小字说明当前这档是什么意思 */
 export function WorkSettings({ emp, onSwitched }: { emp: Employee; onSwitched?: () => void }) {
@@ -52,7 +52,7 @@ export function WorkSettings({ emp, onSwitched }: { emp: Employee; onSwitched?: 
             <option value="">{`默认账号（${accts.find((a) => a.isDefault)?.name ?? ''}）`}</option>
             {accts.map((a) => <option key={a.id} value={a.id}>{a.name}{a.sub ? '' : '（API Key）'}{a.limitedUntil > 0 ? '（用量到上限）' : ''}</option>)}
           </select>
-          <span className="ws-hint">用的账号用量到上限，后面的活自动先换别的账号</span>
+          <span className="ws-hint">固定用选的这个；用量到上限会告诉你几点恢复，换不换由你来</span>
         </div>
       )}
       <div className="ws-row">
@@ -65,7 +65,32 @@ export function WorkSettings({ emp, onSwitched }: { emp: Employee; onSwitched?: 
         <Segmented value={emp.approval} onChange={(v) => save({ approval: v })} options={APPROVALS.map((a) => ({ value: a.value, label: a.short }))} />
         {approval && <span className="ws-hint">{approval.desc}</span>}
       </div>
+      <div className="ws-row">
+        <span className="ws-k">少确认</span>
+        <Toggle on={!!emp.lessAsk} onChange={(v) => setLessAsk(emp, v)} label="少确认" />
+        <span className="ws-hint">{LESS_HINT}</span>
+      </div>
     </div>
+  )
+}
+
+const LESS_HINT = '开了：开发 / 测试直接做；生产照样问，卡片上能点「2 小时内同类不再问」。删库、强推这类明显危险的每次都问'
+const setLessAsk = (emp: Employee, on: boolean) => call('PUT', `/api/employees/${emp.id}`, { lessAsk: on }, on ? '已打开少确认' : '已关掉，放过的也收回了')
+const left = (until: number) => { const m = Math.max(1, Math.round((until - Date.now()) / 60_000)); return m >= 60 ? `${Math.floor(m / 60)} 小时${m % 60 ? ` ${m % 60} 分` : ''}` : `${m} 分` }
+
+/** 员工资料上的「少确认」：一行开关；开着时下面列出生产上放过的同类（剩多久、能收回） */
+export function LessAskRows({ emp }: { emp: Employee }) {
+  const [, tick] = useState(0)
+  const grants = (emp.trust ?? []).filter((g) => g.until > Date.now())
+  useEffect(() => { if (!grants.length) return; const t = setInterval(() => tick((n) => n + 1), 30_000); return () => clearInterval(t) }, [grants.length])
+  return (
+    <>
+      <Row title="少确认" sub={LESS_HINT} right={<Toggle on={!!emp.lessAsk} onChange={(v) => setLessAsk(emp, v)} label="少确认" />} />
+      {emp.lessAsk && grants.map((g) => (
+        <Row key={g.key} title={g.label} sub={`不再问，还剩 ${left(g.until)}`}
+          right={<button className="btn ghost sm" onClick={() => call('POST', `/api/employees/${emp.id}/trust/revoke`, { key: g.key }, '收回了，下次照样问你')}>收回</button>} />
+      ))}
+    </>
   )
 }
 

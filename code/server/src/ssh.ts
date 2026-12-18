@@ -338,16 +338,29 @@ const DANGER_RULES: [RegExp, string][] = [
 ]
 /** 删的东西危险不危险：根、家目录、系统目录、只有一两层的路径（/home、/srv/app）、带变量 / 通配根的才算；/tmp 下面、更深的子目录、相对路径不算。返回说明（不危险返回空） */
 function dangerousRm(raw: string): string {
-  // 先把命令里的简单赋值（D=/tmp/x、export D="/srv/a/b"）代进去：rm -rf $D 删的其实是 /tmp/x
+  // 先把命令里的赋值按顺序代进去：T=/srv/a/b/tmp && F=$T/vk.$$ && rm -rf $F 删的其实是 /srv/a/b/tmp/vk.<进程号>
+  // （$$ / $RANDOM 这种每次不一样的，当成固定的一段字：路径前面写死的部分已经看得出删哪里）
   const vars = new Map<string, string>()
-  for (const m of raw.matchAll(/(?:^|[;&|\s])(?:export\s+)?([A-Za-z_]\w*)=(["']?)([^\s;&|"'$`]+)\2(?=[\s;&|]|$)/g)) vars.set(m[1], m[3])
-  const cmd = raw.replace(/"?\$\{?([A-Za-z_]\w*)\}?"?/g, (all, n) => vars.get(n) ?? all)
+  const sub = (s: string) => s.replace(/\$\$|\$\{?(?:RANDOM|BASHPID|PPID)\}?/g, '0').replace(/\$\{?([A-Za-z_]\w*)\}?/g, (all, n) => vars.get(n) ?? all)
+  for (const m of raw.matchAll(/(?:^|[;&|\s(])(?:export\s+|local\s+|readonly\s+)?([A-Za-z_]\w*)=('[^']*'|"[^"]*"|[^\s;&|"'`]+)(?=[\s;&|)]|$)/g)) {
+    const v = m[2]
+    vars.set(m[1], v.startsWith("'") ? v.slice(1, -1) : sub(v.startsWith('"') ? v.slice(1, -1) : v))
+  }
+  const cmd = raw.replace(/"?(\$\$|\$\{?[A-Za-z_]\w*\}?)"?/g, (all, x) => { const s = sub(x); return s === x ? all : s })
   for (const m of cmd.matchAll(/\brm\s+((?:-[a-zA-Z]+\s+)*)([^;&|]*)/g)) {
     if (!/r/i.test(m[1])) continue
-    for (const t of m[2].trim().split(/\s+/).filter(Boolean)) {
+    for (const q of m[2].trim().split(/\s+/).filter(Boolean)) {
+      const t = q.replace(/^["']+|["']+$/g, '')
       if (/^(\/|~|~\/|\*|\/\*)$/.test(t)) return `会删掉 ${t} 下面的全部东西`
       if (/^(\.|\.\.|\.\/\*?)$/.test(t)) return `会删掉当前目录（${t}）下面的全部东西`
-      if (/\$|`/.test(t)) return `要删的目录是个变量（${t}），从命令里看不出到底删哪里`
+      if (/\$|`/.test(t)) {
+        // 还剩变量：前面写死的目录够深（不是根 / 系统目录 / 一两层的大目录），删的就只是那下面的东西
+        const fixed = t.slice(0, t.search(/[$`]/))
+        const dir = fixed.slice(0, fixed.lastIndexOf('/') + 1)
+        const depth = dir.split('/').filter(Boolean).length
+        if (/^\/(tmp|var\/tmp)\/./.test(fixed) || (dir.startsWith('/') && depth >= 3 && !/^\/(etc|usr|bin|sbin|lib|lib64|boot|proc|sys|dev|root)\//.test(dir))) continue
+        return `要删的目录是个变量（${t}），从命令里看不出到底删哪里`
+      }
       if (/^\/(tmp|var\/tmp)\/./.test(t)) continue
       if (t.startsWith('/') && t.replace(/\/+$/, '').split('/').filter(Boolean).length <= 2) return `会整个删掉 ${t}（层级很浅的大目录）`
       if (/^\/(etc|usr|bin|sbin|lib|lib64|boot|proc|sys|dev|root)(\/|$)/.test(t)) return `会删系统目录里的 ${t}`

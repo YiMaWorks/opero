@@ -25,6 +25,7 @@ import { buildNeed, checkCommand, policyOf } from './policy.ts'
 import { hostRes } from './resources.ts'
 import { buildScan } from './logscan.ts'
 import * as issues from './issues.ts'
+import * as trust from './trust.ts'
 import * as logwatch from './logwatch.ts'
 import * as derived from './derived.ts'
 import * as projconfig from './projconfig.ts'
@@ -70,6 +71,7 @@ export const TOOLS = [
   { name: 'delegate', description: 'Hand a task to another employee. It shows up in that employee\'s chat and it starts working on it.', inputSchema: S({ employee: str('employee id, name, or position tag (role)'), message: str('the task, with all context it needs') }, ['employee', 'message']) },
   { name: 'log_scan', description: 'Analyse logs on a server without dumping them. mode: hist = matching lines per minute/10 min/hour (when did it start, is it still happening); first = first occurrences with following lines (stack traces); last = latest occurrences; top = error kinds and failing lines, counted (numbers/ids folded); grep = matching lines. Default pattern matches ERROR/Exception/FATAL/Traceback. Give neither file nor service to scan every log the owner registered on that server (list_servers shows them). Read-only.', inputSchema: S({ server: str('server name or id'), file: str('absolute log file path (may contain *)'), service: str('or a systemd service name (journalctl)'), mode: { type: 'string', enum: ['top', 'hist', 'first', 'last', 'grep'] }, grep: str('extended regex to match (optional)'), since_min: { type: 'integer', description: 'journalctl only: last N minutes (default 60)' }, bucket: { type: 'string', enum: ['1m', '10m', '1h'] }, limit: { type: 'integer' }, before: { type: 'integer' }, after: { type: 'integer' }, rotated: { type: 'boolean', description: 'also read rotated files (.1, .gz)' } }, ['server']) },
   { name: 'file_write', description: 'Write a file on one of the owner\'s servers (config files etc.). The old file is backed up next to it first (<path>.bak-<time>). Always needs the owner to approve a card. Use {{secret:<credential name>}} for passwords/keys — Opero fills them in, you never see them. For a project\'s .env / app config values use project_config instead (kept per environment, written on every release).', inputSchema: S({ server: str('server name or id'), path: str('absolute path'), content: str('full new content'), reason: str('one line: why') }, ['server', 'path', 'content', 'reason']) },
+  { name: 'less_confirm', description: 'Fewer confirmations for you (shown to the owner as a switch in your profile): status = whether it is on and which kinds the owner already let through; on = turn it on (review mode becomes auto: dev / test changes run directly; production confirm cards get a button "agree, don\'t ask again for 2 hours for the same kind" — same server, same database, same release target). Turning it on loosens safety, so the owner approves a card in person: just call it when the owner asks, never tell the owner to change it in the web page. off = turn it off and drop all let-throughs; revoke = drop one (key from status) or all. Obviously dangerous things (drop table, force push, deleting shallow dirs…) and loosening security still ask every time.', inputSchema: S({ action: { type: 'string', enum: ['status', 'on', 'off', 'revoke'] }, key: str('revoke: which kind (key from status); empty = all') }, ['action']) },
   { name: 'my_permissions', description: 'See every permission in Opero and whether you have it: all credentials (name, group, kind, environment, scope — never values) marked granted / not-granted / owner-only, the domains whose DNS you may change, and your review mode. Knowing is not having: to use one you do not have, call request_permission.', inputSchema: S({}) },
   { name: 'request_permission', description: 'Ask the owner for a permission you do not have yet (see my_permissions): kind credential (an existing credential, by name) or domain (change that domain\'s DNS). Posts a card the owner approves with one tap; it never expires. Does NOT wait: keep doing work that does not need it; when the owner decides, Opero tells you in the chat. For a brand-new credential that does not exist yet use request_credential.', inputSchema: S({ kind: { type: 'string', enum: ['credential', 'domain'] }, name: str('credential name or domain'), why: str('what you need it for (shown to the owner)') }, ['kind', 'name', 'why']) },
   { name: 'list_credentials', description: 'List the credentials the owner allowed employees to use (names only, never values). Put {{secret:<name>}} in a server_exec command or file_write content and Opero fills in the value; output is masked.', inputSchema: S({}) },
@@ -171,6 +173,7 @@ async function callTool0(run: Run, name: string, args: any): Promise<ToolResult>
       const a = await confirmCard(run, emp, { title: String(args.title ?? ''), detail: String(args.detail ?? ''), why: String(args.why ?? ''), danger: !!args.danger })
       return ok(a ? 'approved' : 'denied')
     }
+    case 'less_confirm': return lessConfirm(run, emp, args)
     case 'my_permissions': return ok(JSON.stringify(permissions.catalog(emp), null, 1))
     case 'request_permission': {
       const r = permissions.request(emp, args.kind, String(args.name ?? ''), String(args.why ?? ''))
@@ -315,7 +318,15 @@ async function approve(run: Run, emp: Employee, a: { tool_name?: string; input?:
 
 /** 主人还没回（员工这边等不了更久 / 这一轮结束了）：卡片留着，callTool 接住，告诉员工别等 */
 export class StillWaiting extends Error {}
-export async function confirmCard(run: Run, emp: Employee, o: { title: string; detail: string; why: string; danger?: boolean; note?: string }): Promise<boolean> {
+/** scope：这件事属于哪一类（同一台服务器上改东西、同一个库改数据、同一个发布目标…）。员工开着「少确认」时，
+ *  主人点「同意，2 小时内同类不再问」以后同类直接放行（trust.ts）。明显危险的、放宽安全的不给 scope，照样每次问 */
+export async function confirmCard(run: Run, emp: Employee, o: { title: string; detail: string; why: string; danger?: boolean; note?: string; scope?: trust.Scope }): Promise<boolean> {
+  const fresh = get<Employee>('employees', emp.id) ?? emp
+  if (o.scope && trust.trusted(fresh, o.scope.key)) {
+    const g = trust.grantsOf(fresh).find((x) => x.key === o.scope!.key)!
+    audit({ via: emp.name, action: 'confirm', target: `${o.title} · ${o.detail.slice(0, 80)}`, level: o.danger ? '危险' : '写', result: '成功', how: `少确认：主人放过「${g.label}」，还有 ${trust.leftText(g.until)}` })
+    return true
+  }
   // 主人之前在一张没等到的卡片上同意过同一件事（30 分钟内）：直接放行
   const key = runner.preKey(emp.id, o.title, o.detail)
   const pre = runner.takePreApproved(key)
@@ -323,19 +334,21 @@ export async function confirmCard(run: Run, emp: Employee, o: { title: string; d
     audit({ via: emp.name, action: 'confirm', target: `${o.title} · ${o.detail.slice(0, 80)}`, level: o.danger ? '危险' : '写', result: '成功', how: pre.verified ? '主人之前验证本人后同意过（那时员工没等到）' : '主人之前同意过（那时员工没等到）' })
     return true
   }
+  const less = !!o.scope && !!fresh.lessAsk
   const card: Card = {
     id: uid('c'), type: 'confirm', v: 1, state: 'open', level: o.danger ? 'danger' : 'warn',
-    data: { title: o.title, tag: o.danger ? '危险' : '要你确认', detail: o.detail, why: o.why, note: o.note ?? '', pending: true, preKey: key },
-    actions: [{ id: 'deny', label: '不行', style: 'ghost' }, { id: 'allow', label: o.danger ? '确认执行' : '同意', style: o.danger ? 'danger' : 'primary' }],
+    data: { title: o.title, tag: o.danger ? '危险' : '要你确认', detail: o.detail, why: o.why, note: o.note ?? '', pending: true, preKey: key, ...(less ? { scope: o.scope } : {}) },
+    actions: [{ id: 'deny', label: '不行', style: 'ghost' }, ...(less ? [{ id: 'allow2h', label: `同意，${trust.TRUST_TEXT}内同类不再问`, style: 'default' as const }] : []), { id: 'allow', label: o.danger ? '确认执行' : '同意', style: o.danger ? 'danger' as const : 'primary' as const }],
   }
   const m = empSays(emp.id, { kind: 'card', card }, `要你确认：${o.title}`, true)
   const a = await runner.waitCard(m.id, run.runId)
   syncWaiting(run.sid)
   if (a.action === 'timeout' || a.action === 'cancel') throw new StillWaiting(o.title)
-  const yes = a.action === 'allow'
+  const yes = a.action === 'allow' || a.action === 'allow2h'
+  if (a.action === 'allow2h' && o.scope) trust.grant(emp.id, o.scope)
   // 主人在卡片上补了一句（「不行，先备份」「可以，但只改测试的」）：插话交给员工
   if (a.answer?.trim() && (a.action === 'allow' || a.action === 'deny')) void runner.send(emp.id, `主人对「${o.title}」${yes ? '同意了' : '没同意'}，还说：${a.answer.trim()}`).catch(() => {})
-  audit({ via: emp.name, action: 'confirm', target: `${o.title} · ${o.detail.slice(0, 80)}`, level: o.danger ? '危险' : '写', result: yes ? '成功' : '拒绝', how: yes ? (a.verified ? '本人验证后同意' : '本人点「同意」') : a.action === 'deny' ? '本人点「不行」' : '没人点 / 已停下' })
+  audit({ via: emp.name, action: 'confirm', target: `${o.title} · ${o.detail.slice(0, 80)}`, level: o.danger ? '危险' : '写', result: yes ? '成功' : '拒绝', how: yes ? (a.verified ? '本人验证后同意' : '本人点「同意」') + (a.action === 'allow2h' ? `，${trust.TRUST_TEXT}内同类不再问` : '') : a.action === 'deny' ? '本人点「不行」' : '没人点 / 已停下' })
   return yes
 }
 
@@ -442,6 +455,9 @@ function credBlock(emp: Employee, id: string | undefined, what: string): string 
 // ---------- 服务器 ----------
 const findServer = (k: string) => all<Server>('servers').find((s) => s.id === k || s.name === k || s.ip === k)
 
+/** 同一台服务器上跑会改东西的命令、改文件：算一类 */
+const svScope = (sv: Server): trust.Scope => ({ key: `sv:${sv.id}`, label: `在 ${sv.name} 上跑命令、改文件` })
+
 async function serverExec(run: Run, emp: Employee, a: { server?: string; command?: string; reason?: string }): Promise<ToolResult> {
   const sv = findServer(String(a.server ?? ''))
   if (!sv) return fail('没有这台服务器（用 list_servers 看名字）')
@@ -464,7 +480,7 @@ async function serverExec(run: Run, emp: Employee, a: { server?: string; command
     // 先说人话：员工说的原因当标题，为什么要确认写清楚，命令收在下面
     const reason = String(a.reason ?? '').trim()
     const whyAsk = dangerWhy ? `为什么要你确认：${dangerWhy}` : `为什么要你确认：${prod ? `${sv.name} 是${sv.env}环境，` : ''}这条命令不只是看东西（${roWhy}）`
-    const yes = await confirmCard(run, emp, { title: reason || `在 ${sv.name} 上跑一条命令`, detail: command, why: `${whyAsk}。拿不准就点「不行」，员工会换个办法`, note: `在 ${sv.name}（${sv.env}）上执行`, danger: danger || isProtected(sv) })
+    const yes = await confirmCard(run, emp, { title: reason || `在 ${sv.name} 上跑一条命令`, detail: command, why: `${whyAsk}。拿不准就点「不行」，员工会换个办法`, note: `在 ${sv.name}（${sv.env}）上执行`, danger: danger || isProtected(sv), scope: danger ? undefined : svScope(sv) })
     if (!yes) return fail('主人没同意')
   }
   const r = await execOn(sv, filled.text, 120_000)
@@ -511,7 +527,7 @@ async function fileWrite(run: Run, emp: Employee, a: { server?: string; path?: s
   if ('error' in filled) return fail(filled.error)
   // 先自动备份再写；只有生产（受保护）的服务器、或者审核方式不是「自动」才问主人
   const prodSv = sv.protect ?? (isProtected(sv) && !!kvGet<{ prodProtect?: boolean }>('settings', {}).prodProtect)
-  const yes = !prodSv && emp.approval === 'auto' ? true : await confirmCard(run, emp, { title: `改 ${sv.name} 上的文件`, detail: `${p}\n\n${content.slice(0, 1500)}${content.length > 1500 ? '\n…' : ''}`, why: String(a.reason ?? ''), danger: isProtected(sv), note: '原文件会先备份成 .bak-时间' })
+  const yes = !prodSv && emp.approval === 'auto' ? true : await confirmCard(run, emp, { title: `改 ${sv.name} 上的文件`, detail: `${p}\n\n${content.slice(0, 1500)}${content.length > 1500 ? '\n…' : ''}`, why: String(a.reason ?? ''), danger: isProtected(sv), note: '原文件会先备份成 .bak-时间', scope: svScope(sv) })
   if (!yes) return fail('主人没同意')
   const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
   const b64 = Buffer.from(filled.text).toString('base64')
@@ -1626,7 +1642,7 @@ async function releasePublish(run: Run, emp: Employee, a: { workspace?: string; 
     force = true
   } else if (mode === 'ask') {
     const svs = releases.serversOf(d).map((id) => get<Server>('servers', id)).filter(Boolean) as Server[]
-    const yes = await confirmCard(run, emp, { title: `发布 ${w.name} → ${d.name}`, detail: `${a.note ?? ''}\n\n发：${what}\n编译：${buildLabel(w, d)}\n发到：${svs.map((x) => x.name).join('、')}${d.dir ? `（${d.dir}）` : ''}${d.command ? `\n部署命令：${d.command}` : ''}`, why: String(a.reason ?? ''), danger: deployProtected(d, (id) => get<Server>('servers', id)) })
+    const yes = await confirmCard(run, emp, { title: `发布 ${w.name} → ${d.name}`, detail: `${a.note ?? ''}\n\n发：${what}\n编译：${buildLabel(w, d)}\n发到：${svs.map((x) => x.name).join('、')}${d.dir ? `（${d.dir}）` : ''}${d.command ? `\n部署命令：${d.command}` : ''}`, why: String(a.reason ?? ''), danger: deployProtected(d, (id) => get<Server>('servers', id)), scope: { key: `rel:${w.id}:${d.id}`, label: `发布 ${w.name} → ${d.name}` } })
     if (!yes) return fail('主人没同意')
   }
   try {
@@ -1662,7 +1678,7 @@ async function dbQuery(run: Run, emp: Employee, a: { database?: string; db?: str
     if (emp.approval === 'plan') return fail('现在是「只看不改」')
     const danger = /\b(drop|truncate|alter)\b/i.test(sql) || (/^\s*(delete|update)\b/i.test(sql) && !/\bwhere\b/i.test(sql))
     // 生产库、危险语句、或者审核方式不是「自动」才问主人；测试 / 开发库直接改
-    const yes = !danger && !isProtected(ds) && emp.approval === 'auto' ? true : await confirmCard(run, emp, { title: `改 ${ds.name}（${ds.env}）的数据`, detail: sql, why: String(a.reason ?? ''), danger: danger || isProtected(ds), note: '改之前没有自动快照，确认 SQL 没问题再点' })
+    const yes = !danger && !isProtected(ds) && emp.approval === 'auto' ? true : await confirmCard(run, emp, { title: `改 ${ds.name}（${ds.env}）的数据`, detail: sql, why: String(a.reason ?? ''), danger: danger || isProtected(ds), note: '改之前没有自动快照，确认 SQL 没问题再点', scope: danger ? undefined : { key: `ds:${ds.id}`, label: `改 ${ds.name} 的数据` } })
     if (!yes) return fail('主人没同意')
   }
   try {
@@ -1763,6 +1779,35 @@ async function empUpdate(run: Run, emp: Employee, a: any): Promise<ToolResult> {
   emit({ t: 'put', coll: 'employees', item: next })
   audit({ via: emp.name, action: 'employee.update', target: to.name, level: '写', result: '成功', how: '主人确认后' })
   return ok(`已改好「${to.name}」`)
+}
+
+// ---------- 少确认（trust.ts） ----------
+async function lessConfirm(run: Run, emp: Employee, a: { action?: string; key?: string }): Promise<ToolResult> {
+  const e = get<Employee>('employees', emp.id) ?? emp
+  const status = (x: Employee) => ok(JSON.stringify({ on: !!x.lessAsk, approval: x.approval, letThrough: trust.grantsOf(x).map((g) => ({ key: g.key, kind: g.label, left: trust.leftText(g.until) })) }, null, 1))
+  switch (a.action) {
+    case 'status': return status(e)
+    case 'on': {
+      if (e.lessAsk) return ok('已经开着')
+      const yes = await confirmCard(run, emp, { title: `让「${e.name}」少确认`, detail: `开发 / 测试环境：跑命令、改文件、改数据、发布直接做（审核方式变成「自动」）\n生产：照样问你，卡片上多一个「同意，${trust.TRUST_TEXT}内同类不再问」\n删库、强推、删很浅的目录这类明显危险的，和放宽安全的，照样每次问`, why: '这一步放宽了安全，只能你本人定；以后在员工资料「少确认」一点就关', danger: true })
+      if (!yes) return fail('主人没同意')
+      const next = trust.setLess(e, true)
+      put('employees', next); emit({ t: 'put', coll: 'employees', item: next })
+      audit({ via: emp.name, action: 'employee.lessAsk', target: e.name, level: '写', result: '成功', how: '主人本人确认后打开少确认' })
+      return ok('少确认已打开')
+    }
+    case 'off': {
+      const next = trust.setLess(e, false)
+      put('employees', next); emit({ t: 'put', coll: 'employees', item: next })
+      audit({ via: emp.name, action: 'employee.lessAsk', target: e.name, level: '写', result: '成功', how: '员工关掉少确认' })
+      return ok('少确认已关掉，放过的也全收回了（审核方式没动）')
+    }
+    case 'revoke': {
+      trust.revoke(e.id, a.key ? String(a.key) : undefined)
+      return ok(a.key ? '收回了这一条' : '全部收回了')
+    }
+    default: return fail('action：status / on / off / revoke')
+  }
 }
 
 // ---------- 转给别的员工 ----------

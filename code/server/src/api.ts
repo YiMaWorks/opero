@@ -48,6 +48,7 @@ import { delSecret, getSecret, hasSecret, setSecret } from './vault.ts'
 import type { Card, Credential, DataSource, Deploy, Device, Employee, Issue, KbDoc, LogRule, LogWatch, Message, ProjectLog, Release, SavedQuery, LogSource, Server, ServerDir, Session, Trigger, Workspace } from './types.ts'
 import * as memory from './memory.ts'
 import * as issues from './issues.ts'
+import * as trust from './trust.ts'
 import * as logwatch from './logwatch.ts'
 import * as derived from './derived.ts'
 import * as projconfig from './projconfig.ts'
@@ -598,7 +599,12 @@ route('POST', '/api/employees/:id/perm', (c) => {
 route('PUT', '/api/employees/:id', (c) => {
   const old = get<Employee>('employees', c.params.id)
   if (!old) throw new HttpError(404, '没有这个员工')
-  const e = cleanEmp({ ...c.body, id: old.id }, old)
+  let e = cleanEmp({ ...c.body, id: old.id }, old)
+  // 少确认：开了审核方式跟着变「自动」；关了（或者审核方式改成不是「自动」）放过的全收回
+  if (typeof c.body?.lessAsk === 'boolean' && c.body.lessAsk !== !!old.lessAsk) {
+    e = trust.setLess(e, c.body.lessAsk)
+    audit({ via: '—', action: 'employee.lessAsk', target: e.name, level: '写', result: '成功', how: c.body.lessAsk ? '本人打开少确认' : '本人关掉少确认' })
+  } else if (e.lessAsk && e.approval !== 'auto') e = trust.setLess(e, false)
   // 给员工多开了凭证：记进操作记录（不用验证本人，看明文、删才要）
   const added = (e.creds ?? []).filter((id) => !(old.creds ?? []).includes(id))
   if (added.length) audit({ via: '—', action: 'employee.creds', target: `${e.name}：${added.map((id) => get<Credential>('credentials', id)?.name).join('、')}`, level: '写', result: '成功', how: '本人' })
@@ -610,6 +616,13 @@ route('PUT', '/api/employees/:id', (c) => {
     memory.moveMemory(old, runner.hostOf(old), runner.hostOf(e)).then((r) => r && system(sid, r)).catch((err) => system(sid, `记忆仓库没搬过来：${(err as Error).message}`))
   }
   return put1('employees', e)
+})
+// 少确认：收回主人放过的同类（key 不给 = 全部收回）
+route('POST', '/api/employees/:id/trust/revoke', (c) => {
+  const e = trust.revoke(c.params.id, c.body?.key ? String(c.body.key) : undefined)
+  if (!e) throw new HttpError(404, '没有这个员工')
+  audit({ via: '—', action: 'employee.trust', target: e.name, level: '写', result: '成功', how: c.body?.key ? '本人收回一条' : '本人全部收回' })
+  return { ok: true }
 })
 route('GET', '/api/employees/:id/where', (c) => {
   const e = get<Employee>('employees', c.params.id)
@@ -962,7 +975,7 @@ route('POST', '/api/messages/:id/action', async (c) => {
   const act = card.actions.find((a) => a.id === c.body?.action) ?? (c.body?.action === 'later' && needYou ? { id: 'later', label: '以后再说' } : undefined)
   if (!act) throw bad('没有这个按钮')
   const verified = !!c.sess && Date.now() - c.sess.verified < auth.VERIFY_MS
-  if (act.style === 'danger') needVerify(c)
+  if (act.style === 'danger' || (act.id === 'allow2h' && card.level === 'danger')) needVerify(c)
   const s = get<Session>('sessions', found.sid)
   hub.stopAlarms(`msg:${c.params.id}`, '你处理了这张卡片')
   const answer = c.body?.answer !== undefined ? String(c.body.answer) : undefined
@@ -977,7 +990,7 @@ route('POST', '/api/messages/:id/action', async (c) => {
     return { ok: true, result }
   } else if (runner.isPending(c.params.id)) {
     runner.answerCard(c.params.id, { action: act.id, answer, verified })
-    result = card.type === 'ask' ? `${((card.data.options as string[] | undefined) ?? []).includes(answer ?? '') ? '你选了' : '你写了'}：${answer ?? ''}` : (act.id === 'allow' ? `你同意了${verified && act.style === 'danger' ? ' · 已验证本人' : ''}` : '你没同意，员工已经知道了') + (card.type === 'confirm' && answer?.trim() ? `；你还说：${answer.trim()}` : '')
+    result = card.type === 'ask' ? `${((card.data.options as string[] | undefined) ?? []).includes(answer ?? '') ? '你选了' : '你写了'}：${answer ?? ''}` : (act.id === 'allow' ? `你同意了${verified && act.style === 'danger' ? ' · 已验证本人' : ''}` : act.id === 'allow2h' ? `你同意了，${trust.TRUST_TEXT}内「${String((card.data.scope as trust.Scope | undefined)?.label ?? '')}」不再问${verified && card.level === 'danger' ? ' · 已验证本人' : ''}` : '你没同意，员工已经知道了') + (card.type === 'confirm' && answer?.trim() ? `；你还说：${answer.trim()}` : '')
   } else if (card.data.pr && act.id === 'refresh') {
     // 合并请求：现查状态，卡片留着（不算点过）
     const st = await prs.status(card.data.pr)
@@ -1038,12 +1051,14 @@ function lateAnswer(card: Card, s: Session | undefined, action: string, answer: 
     if (emp && answer) runner.send(emp, `（你之前问的「${title}」，那时没等到；主人现在${opts.includes(answer) ? '选了' : '没选你给的选项，自己写了'}：${answer}）按这个接着做。`)
     return `${opts.includes(answer ?? '') ? '你选了' : '你写了'}：${answer ?? ''}（已告诉员工）`
   }
-  const yes = action === 'allow'
+  const yes = action === 'allow' || action === 'allow2h'
   if (yes && emp && card.data.preKey) runner.preApprove(String(card.data.preKey), verified)
+  const scope = action === 'allow2h' ? card.data.scope as trust.Scope | undefined : undefined
+  if (emp && scope) trust.grant(emp, scope)
   if (emp) runner.send(emp, (yes
     ? `主人同意了「${title}」（你之前申请的，那时没等到回复）。现在可以去做了：再执行一次就直接放行，不用再问（30 分钟内有效）。`
     : `主人没同意「${title}」（你之前申请的）。换个办法，或者跟主人说清楚为什么需要。`) + (answer?.trim() ? `\n主人还说：${answer.trim()}` : ''))
-  return (yes ? '你同意了（员工那时没等到，已告诉它：30 分钟内再做就直接放行）' : '你没同意，员工已经知道了') + (answer?.trim() ? `；你还说：${answer.trim()}` : '')
+  return (yes ? `你同意了（员工那时没等到，已告诉它：30 分钟内再做就直接放行）${scope ? `；${trust.TRUST_TEXT}内「${scope.label}」不再问` : ''}` : '你没同意，员工已经知道了') + (answer?.trim() ? `；你还说：${answer.trim()}` : '')
 }
 
 // ---------- 服务器 ----------

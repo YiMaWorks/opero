@@ -49,7 +49,7 @@
 
 <!-- 下面是自动生成的 -->
 
-共 80 个（从 `code/server/src/tools.ts` 生成，别手改这一段）。
+共 81 个（从 `code/server/src/tools.ts` 生成，别手改这一段）。
 
 | 工具 | 做什么 | 参数 |
 |---|---|---|
@@ -72,6 +72,7 @@
 | `delegate` | Hand a task to another employee. It shows up in that employee's chat and it starts working on it. | `employee` `message` |
 | `log_scan` | Analyse logs on a server without dumping them. mode: hist = matching lines per minute/10 min/hour (when did it start, is it still happening); first = first occurrences with following lines (stack traces); last = latest occurrences; top = error kinds and failing lines, counted (numbers/ids folded); grep = matching lines. Default pattern matches ERROR/Exception/FATAL/Traceback. Give neither file nor service to scan every log the owner registered on that server (list_servers shows them). Read-only. | `server` `file` `service` `mode` `grep` `since_min` `bucket` `limit` `before` `after` `rotated` |
 | `file_write` | Write a file on one of the owner's servers (config files etc.). The old file is backed up next to it first (<path>.bak-<time>). Always needs the owner to approve a card. Use {{secret:<credential name>}} for passwords/keys — Opero fills them in, you never see them. For a project's .env / app config values use project_config instead (kept per environment, written on every release). | `server` `path` `content` `reason` |
+| `less_confirm` | Fewer confirmations for you (shown to the owner as a switch in your profile): status = whether it is on and which kinds the owner already let through; on = turn it on (review mode becomes auto: dev / test changes run directly; production confirm cards get a button "agree, don't ask again for 2 hours for the same kind" — same server, same database, same release target). Turning it on loosens safety, so the owner approves a card in person: just call it when the owner asks, never tell the owner to change it in the web page. off = turn it off and drop all let-throughs; revoke = drop one (key from status) or all. Obviously dangerous things (drop table, force push, deleting shallow dirs…) and loosening security still ask every time. | `action` `key` |
 | `my_permissions` | See every permission in Opero and whether you have it: all credentials (name, group, kind, environment, scope — never values) marked granted / not-granted / owner-only, the domains whose DNS you may change, and your review mode. Knowing is not having: to use one you do not have, call request_permission. |  |
 | `request_permission` | Ask the owner for a permission you do not have yet (see my_permissions): kind credential (an existing credential, by name) or domain (change that domain's DNS). Posts a card the owner approves with one tap; it never expires. Does NOT wait: keep doing work that does not need it; when the owner decides, Opero tells you in the chat. For a brand-new credential that does not exist yet use request_credential. | `kind` `name` `why` |
 | `list_credentials` | List the credentials the owner allowed employees to use (names only, never values). Put {{secret:<name>}} in a server_exec command or file_write content and Opero fills in the value; output is masked. |  |

@@ -81,3 +81,15 @@ test('拆开以后照样拦得住：任意一段会改东西、写文件、后�
   ]
   for (const c of write) assert.equal(isReadOnly(c), false, `应该当写：${JSON.stringify(c)}`)
 })
+
+test('危险命令：删自己临时目录里的变量路径不算危险，删看不出在哪的变量、根、浅目录照样算', async () => {
+  const { DANGER } = await import('./ssh.ts')
+  const safe = [
+    'T=/srv/opero/work/emp/e1/tmp && F=$T/vk.$$ && mkdir -p $F && cat > $F/a.py <<EOF\nprint(1)\nEOF\npython3 $F/a.py; rm -rf $F',
+    'T=/srv/opero/work/emp/e1/tmp; F="$T/vk.$$"; trap "rm -rf $F" EXIT; python3 x',
+    'rm -rf /tmp/x.$$', 'rm -rf /srv/app/releases/$V', 'D=/srv/app/build; rm -rf "$D"/*',
+  ]
+  for (const c of safe) assert.equal(DANGER.why(c), '', `不该算危险：${JSON.stringify(c)}`)
+  const bad = ['rm -rf $F', 'F=$HOME; rm -rf $F', 'rm -rf /srv/$X', 'T=/srv; rm -rf $T/$Y', 'rm -rf /etc/x/y/$Z', 'rm -rf /', 'rm -rf /srv/app', 'D=/home; rm -rf "$D"']
+  for (const c of bad) assert.notEqual(DANGER.why(c), '', `应该算危险：${JSON.stringify(c)}`)
+})

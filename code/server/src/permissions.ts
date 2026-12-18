@@ -20,6 +20,7 @@ export function catalog(emp: Employee) {
   const domains = all<Domain>('domains').map((d) => ({ name: d.domain, provider: d.provider, status: has(emp, 'domain', d.id) ? 'granted' : 'not-granted' }))
   return {
     approval: emp.approval,
+    lessConfirm: emp.lessAsk ? `开着：生产确认卡上主人能点「同意，2 小时内同类不再问」；现在放过的：${(emp.trust ?? []).filter((g) => g.until > Date.now()).map((g) => g.label).join('、') || '没有'}` : '关着（less_confirm 能开，要主人本人确认）',
     approvalMeans: ({ auto: '改动直接做（危险的、生产的照样问主人）', edits: '改文件直接做，跑命令要问', ask: '每一步都问', plan: '只看不改' } as Record<string, string>)[emp.approval ?? 'auto'] ?? '',
     credentials: creds,
     domains,
