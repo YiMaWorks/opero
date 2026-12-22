@@ -234,10 +234,12 @@ export interface InboxItem {
 }
 /** 提醒发到外部的渠道 */
 export interface Notifier {
-  id: string; kind: 'email' | 'telegram' | 'slack' | 'wecom' | 'dingtalk' | 'feishu' | 'webhook'; name: string; enabled: boolean; cred: string
+  id: string; kind: 'email' | 'telegram' | 'slack' | 'wecom' | 'dingtalk' | 'feishu' | 'webhook' | 'sms'; name: string; enabled: boolean; cred: string
   /** 只接这些项目的提醒；空 = 全部 */
   projects?: string[]
   credName?: string; chatId?: string; smtpHost?: string; smtpPort?: number; smtpUser?: string; to?: string; lastOk?: number; lastError?: string
+  /** 短信：模板 CODE / ID、模板里的变量 */
+  tpl?: string; tplVars?: string[]
 }
 /** 登记的域名（DNS） */
 export interface Domain { id: string; domain: string; provider: 'cloudflare' | 'aliyun'; cred: string }
@@ -353,7 +355,7 @@ export interface ReleaseRecord {
 }
 
 /** 权限 = 你在公司本来就有的账号，带进来就有；没有的这里也没有 */
-export type CredGroup = '服务器' | '数据库' | '代码仓库' | '云账号' | '签名证书' | 'AI' | '支付' | '消息渠道' | '其它'
+export type CredGroup = '服务器' | '数据库' | '代码仓库' | '云账号' | '签名证书' | 'AI' | '支付' | '短信' | '消息渠道' | '其它'
 export interface Credential {
   id: string
   /** 用户名（账号密码 / Codeup 令牌要配用户名时） */

@@ -1,5 +1,6 @@
 // 凭证管理：按分类列出来；新增 = 选分类 → 选类型 → 照着步骤去那个平台拿（有直达按钮）→ 贴进来 → 测试连接 → 保存。
 // 谁能用不在这里定：在员工资料「能用的凭证」里勾（EmployeeCredsSection）。
+import { SmsTry } from '../components/SmsTry'
 import { useMemo, useState } from 'react'
 import type { Credential, CredGroup, Employee } from '../types'
 import { toast, useStore } from '../store'
@@ -395,6 +396,7 @@ function CredForm({ existing, group, kind, t, setKind, back, nav, emps, req, dyn
             {!users.length && emps.length > 0 && <div className="pad chips">{emps.map((e) => <button key={e.id} className="chip" onClick={() => nav.push({ page: 'employee', params: { id: e.id } })}>{e.name} ›</button>)}</div>}
           </Section>
         )}
+        {existing && group === '短信' && <SmsTry cred={existing} />}
         {existing && group === '代码仓库' && (
           <div className="row-actions start"><button className="btn default" onClick={() => nav.push({ page: 'workspaceAdd', params: { credential: existing.id } })}>用它接入一个仓库</button></div>
         )}

@@ -1,5 +1,6 @@
 // 凭证的「测试连接」：每一类都真的连一次，能用才算好；代码仓库顺便认出账号、列出能访问的仓库。
 // 网页上的分类、类型、获取步骤和链接在 code/web/src/credmeta.ts；这里只管连。
+import * as sms from './sms.ts'
 import crypto from 'node:crypto'
 import net from 'node:net'
 import { Client as SshClient } from 'ssh2'
@@ -142,6 +143,10 @@ export async function testCred(c: Pick<Credential, 'group' | 'kind' | 'meta' | '
       case 'AI': if (c.kind === '网易有道智云') return await testYoudao(m, secret); return await testAi(c.kind, m, secret)
       case '支付': if (c.kind === '微信支付') return await testWxPay(m, secret); if (c.kind === '支付宝') return await testAlipay(m, secret); return { ok: true, msg: '这一类不用测试：用的时候才知道对不对' }
       case '服务器': return await testSsh(c.kind, m, c.user ?? '', secret)
+      case '短信': {
+        const r = await sms.check(c, secret)
+        return { ok: r.ok, msg: r.msg, details: r.templates.length ? [{ title: '模板', items: r.templates.map((t) => `${t.code}${t.name ? ` ${t.name}` : ''} · ${t.status ?? ''}${t.content ? `：${t.content}` : ''}`) }] : undefined }
+      }
       case '其它':
         if (c.kind === 'Jenkins') return await testJenkins(m, c.user ?? '', secret)
         if (c.kind === '微信小程序') return await testWxMini(m, secret)

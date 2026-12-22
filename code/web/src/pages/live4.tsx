@@ -1,11 +1,12 @@
 // 真的一套：消息渠道（收：邮箱、Slack；发提醒：邮件、Telegram、Slack、企业微信、钉钉、飞书、Webhook）、收件箱
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { InboxItem, InChannel, Notifier } from '../types'
 import { toast, useStore } from '../store'
 import { call } from '../live'
 import { Empty, Field, PageHeader, Row, Section, Segmented, Sheet, Tag, Toggle } from '../components/ui'
 import { Markdown } from '../components/Markdown'
 import { headNav, type PageProps } from './nav'
+import type { SmsCheck, SmsTpl } from '../components/SmsTry'
 
 export const NK: Record<Notifier['kind'], { label: string; credHint: string }> = {
   telegram: { label: 'Telegram', credHint: '凭证的值填机器人令牌（找 @BotFather 建机器人拿）' },
@@ -15,6 +16,7 @@ export const NK: Record<Notifier['kind'], { label: string; credHint: string }> =
   feishu: { label: '飞书群', credHint: '凭证的值填机器人 Webhook 地址；开了签名校验就把密钥填凭证的用户名' },
   email: { label: '邮件', credHint: '凭证的值填 SMTP 密码 / 授权码，用户名填发件邮箱' },
   webhook: { label: 'Webhook', credHint: '凭证的值填你的地址；用户名填签名密钥（可选，X-Opero-Signature = sha256 HMAC）' },
+  sms: { label: '短信', credHint: '用「凭证 → 短信」里存的阿里云 / 腾讯云 / AWS 短信账号' },
 }
 
 // ======================= 消息渠道 =======================
@@ -82,6 +84,10 @@ const OUT_GUIDE: Record<Notifier['kind'], { link?: { label: string; url: string 
     secret: 'Webhook 地址', ph: 'https://open.feishu.cn/open-apis/bot/v2/hook/…', signKey: '签名密钥',
   },
   email: { steps: ['选你的邮箱（不在里面的就自己填 SMTP 地址）', '照下面的说明拿「授权码 / 应用专用密码」（不是登录密码），贴到下面', '「发给谁」不填就发给自己'], secret: '授权码 / 应用专用密码' },
+  sms: {
+    steps: ['先在「权限和凭证 → 短信」存好阿里云 / 腾讯云 / AWS 的短信账号（有分步说明）', '国内的要一个审核通过的通知类模板，里面放一个变量装提醒内容，比如「Opero 提醒：${content}，请尽快处理。」', '选好账号、模板，填你的手机号，点「加上」；每条短信要钱，默认只发「严重」的'],
+    secret: '',
+  },
   webhook: { steps: ['填你自己服务的地址：有事时 Opero 往这里 POST 一个 JSON（title、text、link）', '要校验来源就填一个签名密钥：请求头 X-Opero-Signature = 用它对请求体做的 sha256 HMAC'], secret: '地址', ph: 'https://example.com/opero-hook', signKey: '签名密钥（可选）' },
 }
 
@@ -147,6 +153,7 @@ function AddInSheet({ kind, creds, onClose }: { kind: 'email' | 'slack'; creds: 
 }
 
 export function AddOutSheet({ kind, creds, onClose }: { kind: Notifier['kind']; creds: { id: string; name: string }[]; onClose: () => void }) {
+  if (kind === 'sms') return <AddSmsSheet creds={creds} onClose={onClose} />
   const g = OUT_GUIDE[kind]
   const [f, setF] = useState({ name: NK[kind].label, cred: '', secret: '', secretUser: '', chatId: '', smtpHost: '', smtpPort: '465', smtpUser: '', to: '' })
   const up = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }))
@@ -173,6 +180,48 @@ export function AddOutSheet({ kind, creds, onClose }: { kind: Notifier['kind']; 
         {kind === 'email' && <Field label="发给谁（不填发给自己）"><input value={f.to} onChange={(e) => up({ to: e.target.value })} placeholder={f.smtpUser || 'you@example.com'} /></Field>}
         <p className="hint">加上后默认接「严重」「重要」的提醒；接哪些等级、哪些项目在「通知」页改。</p>
         <button className="btn primary" disabled={!f.cred && !f.secret.trim()} onClick={save}>加上</button>
+      </div>
+    </Sheet>
+  )
+}
+
+/** 提醒发短信：选短信凭证、模板（国内），填手机号 */
+function AddSmsSheet({ creds, onClose }: { creds: { id: string; name: string }[]; onClose: () => void }) {
+  const all = useStore((s) => s.credentials)
+  const [cred, setCred] = useState(creds[0]?.id ?? '')
+  const [to, setTo] = useState('')
+  const [tpl, setTpl] = useState('')
+  const [tpls, setTpls] = useState<SmsTpl[] | null>(null)
+  const c = all.find((x) => x.id === cred)
+  const aws = c?.kind === 'AWS 短信'
+  useEffect(() => {
+    setTpls(null); setTpl('')
+    if (!cred || aws) return
+    void call<SmsCheck>('GET', `/api/credentials/${cred}/sms`).then((r) => { const ts = r?.templates ?? []; setTpls(ts); const t = ts.find((x) => x.ok && x.vars.some((v) => /content|title|msg|内容|标题/i.test(v))) ?? ts.find((x) => x.ok && x.vars.length && !/验证码|校验码|code/i.test(`${x.content ?? ''}${x.name ?? ''}`)) ?? ts.find((x) => x.ok); if (t) setTpl(t.code) })
+  }, [cred, aws])
+  const cur = tpls?.find((t) => t.code === tpl)
+  const save = async () => { if (await call('POST', '/api/notifiers', { kind: 'sms', cred, to, tpl: aws ? undefined : tpl, name: `短信 · ${to.split(/[,，\s]/)[0]}` }, '已加上：只发「严重」的；点「试一下」发一条看看')) onClose() }
+  return (
+    <Sheet title="提醒发短信" onClose={onClose}>
+      <div className="pad form">
+        <Guide steps={creds.length ? OUT_GUIDE.sms.steps.slice(1) : OUT_GUIDE.sms.steps} />
+        {!creds.length
+          ? <div className="banner b-warn">还没有短信账号：先去「应用 → 权限和凭证 → 短信」存一个（阿里云 / 腾讯云 / AWS，都有分步说明）</div>
+          : (
+            <>
+              <Field label="用哪个短信账号"><select value={cred} onChange={(e) => setCred(e.target.value)}>{creds.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></Field>
+              {!aws && (
+                <Field label="模板" hint={cur?.content ? `内容：${cur.content}（第一个变量放提醒标题，最多 30 字）` : '要通知类模板，带一个变量装提醒内容'}>
+                  {tpls === null ? <span className="sub">在读模板…</span>
+                    : tpls.length ? <select value={tpl} onChange={(e) => setTpl(e.target.value)}>{tpls.map((t) => <option key={t.code} value={t.code} disabled={t.ok === false}>{t.code}{t.name ? ` · ${t.name}` : ''}{t.ok === false ? '（没通过）' : t.ok === undefined ? '（审核中）' : ''}</option>)}</select>
+                      : <span className="sub">这个账号里还没填模板：到凭证里填上审核通过的模板 CODE / ID</span>}
+                </Field>
+              )}
+              <Field label="发给谁" hint="国内手机号直接写 11 位；几个用逗号隔开"><input value={to} onChange={(e) => setTo(e.target.value)} placeholder="13800138000" inputMode="tel" /></Field>
+            </>
+          )}
+        <p className="hint">每条短信要钱：加上后只接「严重」的提醒（生产挂了这类）；手机 App 没收到改发时，也只有严重的才发短信。</p>
+        <button className="btn primary" disabled={!cred || !to.trim() || (!aws && !tpl)} onClick={save}>加上</button>
       </div>
     </Sheet>
   )

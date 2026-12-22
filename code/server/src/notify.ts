@@ -12,8 +12,9 @@ import { audit } from './chat.ts'
 import { getSecret } from './vault.ts'
 import type { Credential } from './types.ts'
 import * as egress from './egress.ts'
+import * as sms from './sms.ts'
 
-export type NotifierKind = 'email' | 'telegram' | 'slack' | 'wecom' | 'dingtalk' | 'feishu' | 'webhook'
+export type NotifierKind = 'email' | 'telegram' | 'slack' | 'wecom' | 'dingtalk' | 'feishu' | 'webhook' | 'sms'
 export interface Notifier {
   id: string
   kind: NotifierKind
@@ -31,6 +32,9 @@ export interface Notifier {
   smtpPort?: number
   smtpUser?: string
   to?: string
+  /** 短信：用哪个模板（国内）、模板里的变量（建渠道时读出来的）；to = 手机号，逗号隔开 */
+  tpl?: string
+  tplVars?: string[]
   lastOk?: number
   lastError?: string
 }
@@ -107,6 +111,12 @@ export async function send(n: Notifier, m: Msg): Promise<void> {
       const ts = String(Date.now())
       const sig = c.user ? crypto.createHmac('sha256', c.user).update(`${ts}.${body}`).digest('hex') : ''
       await post(secret, body, { 'X-Opero-Ts': ts, ...(sig ? { 'X-Opero-Signature': `sha256=${sig}` } : {}) })
+      return
+    }
+    case 'sms': {
+      if (!n.to) throw new Error('短信渠道没填手机号')
+      const r = await sms.send(c, secret, { to: n.to, template: n.tpl, ...sms.alertInput(c.kind, n.tplVars ?? [], m, LEVEL[m.level] ?? '提醒') })
+      if (!r.sent.length) throw Object.assign(new Error(r.msg), { retry: /限流|频繁|连不上|timeout|fetch failed/i.test(r.msg) })
       return
     }
     case 'email': {

@@ -250,7 +250,7 @@ export function ReleasePage({ params, nav }: PageProps) {
 }
 
 // ---------- 凭证：你在公司有什么权限就带进来，没有的这里也没有 ----------
-const GROUPS: CredGroup[] = ['服务器', '数据库', '代码仓库', '云账号', 'AI', '支付', '消息渠道', '其它']
+const GROUPS: CredGroup[] = ['服务器', '数据库', '代码仓库', '云账号', 'AI', '支付', '短信', '消息渠道', '其它']
 const GROUP_HINT: Record<CredGroup, string> = {
   服务器: '装 Agent 时生成的令牌；员工在这台机器上能做的 = 你在这台机器上能做的',
   数据库: '你的数据库账号；只读账号就只能查，读写账号改数据也会先存快照',
@@ -259,6 +259,7 @@ const GROUP_HINT: Record<CredGroup, string> = {
   签名证书: '安卓签名（keystore）、苹果证书（.p12）、App Store Connect API Key（.p8）、Windows 代码签名（.pfx）：密码员工拿不到',
   AI: '模型的 API Key；按量计费',
   支付: '微信支付、支付宝的商户密钥；收款、退款、验回调用',
+  短信: '阿里云 / 腾讯云 / AWS 的短信账号：项目发验证码、通知用，也能让 Opero 把严重的事发短信给你',
   消息渠道: '邮箱、Slack、Telegram 的账号；消息助理用它收消息、起草回复（发之前要你点）',
   其它: '签名证书、第三方密钥……',
 }

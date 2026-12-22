@@ -33,6 +33,7 @@ import { checkServer, execOn, isReadOnly, LOCAL_ID } from './ssh.ts'
 import { applyDirs, cleanDirs, cleanLogs, shq } from './serverdirs.ts'
 import { isReadSql, runQuery, schemaOf } from './dbconn.ts'
 import { gitRepos, isSqlKind, testCred } from './creds.ts'
+import * as sms from './sms.ts'
 import { cloneWorkspace, git, handBackDir, inspect, providerOf, remoteBranches, workspaceDir } from './git.ts'
 import { switchAndTell } from './branch.ts'
 import * as pipes from './pipelines.ts'
@@ -1244,7 +1245,7 @@ function answerCredRequests(cred: Credential) {
     runner.send(e.id, `主人加好了凭证「${cred.name}」（${cred.group} · ${cred.kind}${cred.test ? `，测试${cred.test.ok ? '通过' : `没通过：${cred.test.msg}`}` : ''}），已经给你开了，接着做。`)
   }
 }
-const CRED_GROUPS = ['服务器', '数据库', '代码仓库', '云账号', 'AI', '签名证书', '支付', '消息渠道', '其它']
+const CRED_GROUPS = ['服务器', '数据库', '代码仓库', '云账号', 'AI', '签名证书', '支付', '短信', '消息渠道', '其它']
 /** 收款渠道的凭证都放「支付」（以前放在「其它」的启动时挪过来） */
 export const PAY_KINDS = ['微信支付', '支付宝']
 for (const c of all<Credential>('credentials')) if (c.group === '其它' && PAY_KINDS.includes(c.kind)) put('credentials', { ...c, group: '支付' })
@@ -1258,7 +1259,7 @@ function cleanMeta(m: unknown): Record<string, string> | undefined {
 /** 没起名字就自动起：「MySQL · 10.0.0.5/shop」「GitHub · zhangsan」「阿里云 · LTAI…3xQ」 */
 function autoCredName(group: string, kind: string, m: Record<string, string> | undefined, user?: string) {
   const x = m ?? {}
-  const tail = group === '数据库' ? [x.host, x.db].filter(Boolean).join('/') : group === '服务器' ? `${user ? user + '@' : ''}${x.host ?? ''}` : group === '云账号' ? (x.akId ? `${x.akId.slice(0, 6)}…${x.akId.slice(-3)}` : '') : group === '代码仓库' ? (user || x.site || '') : ''
+  const tail = group === '数据库' ? [x.host, x.db].filter(Boolean).join('/') : group === '服务器' ? `${user ? user + '@' : ''}${x.host ?? ''}` : group === '云账号' ? (x.akId ? `${x.akId.slice(0, 6)}…${x.akId.slice(-3)}` : '') : group === '代码仓库' ? (user || x.site || '') : group === '短信' ? (x.sign || '') : ''
   return tail ? `${kind} · ${tail}` : kind
 }
 /** 数据库凭证 ↔ 「数据」里的库：一份 */
@@ -1379,6 +1380,22 @@ route('POST', '/api/credentials/derive', async (c) => {
 })
 // 复制一份（给别的项目用）：值、字段都一样，换个名字；员工授权不带过去（要谁用再给）。
 // Opero 开的（库账号、SSH、部署密钥…）复制出来就是普通凭证：删副本不会去库里删账号 / 摘公钥（原来那个还在用）
+// 短信凭证：读签名 / 模板（不花钱）、试发一条（主人在凭证页点的）
+route('GET', '/api/credentials/:id/sms', async (c) => {
+  const cr = get<Credential>('credentials', c.params.id)
+  if (!sms.isSms(cr)) throw new HttpError(404, '不是短信凭证')
+  try { return await sms.check(cr!, getSecret(cr!.id) ?? '') } catch (e) { throw bad((e as Error).message) }
+})
+route('POST', '/api/credentials/:id/sms', async (c) => {
+  const cr = get<Credential>('credentials', c.params.id)
+  if (!sms.isSms(cr)) throw new HttpError(404, '不是短信凭证')
+  const b = c.body ?? {}
+  let r: sms.SendResult
+  try { r = await sms.send(cr!, getSecret(cr!.id) ?? '', { to: b.to, template: b.template, params: b.params, text: b.text }) } catch (e) { throw bad((e as Error).message) }
+  audit({ via: '—', action: 'sms.send', target: `${cr!.name} · ${[].concat(b.to).join(',').slice(0, 60)}${b.template ? ` · ${b.template}` : ''}`, level: '写', result: r.ok ? '成功' : '失败', how: '本人试发' })
+  if (!r.ok && !r.sent.length) throw bad(r.msg)
+  return r
+})
 route('POST', '/api/credentials/:id/copy', (c) => {
   const src = get<Credential>('credentials', c.params.id)
   if (!src) throw new HttpError(404, '没有这个凭证')
@@ -2151,7 +2168,7 @@ route('GET', '/api/inbox/:id/body', async (c) => {
 route('POST', '/api/inbox/:id/draft', async (c) => { try { return await inbox.draft(c.params.id, String(c.body?.hint ?? '')) } catch (e) { throw bad((e as Error).message) } })
 
 // ---------- 提醒发到哪（外部渠道） ----------
-const KINDS = ['email', 'telegram', 'slack', 'wecom', 'dingtalk', 'feishu', 'webhook']
+const KINDS = ['email', 'telegram', 'slack', 'wecom', 'dingtalk', 'feishu', 'webhook', 'sms']
 route('POST', '/api/notifiers', async (c) => {
   const b = c.body ?? {}
   if (!KINDS.includes(b.kind)) throw bad('不认识的渠道')
@@ -2159,7 +2176,23 @@ route('POST', '/api/notifiers', async (c) => {
   // 直接贴的令牌 / 地址：存成一个「消息渠道」凭证（加签密钥放用户名）
   if (!b.cred && b.secret) b.cred = inlineCred(`${LABEL[b.kind]} · ${String(b.name ?? '').trim() || '提醒'}`, '消息渠道', LABEL[b.kind], '生产', String(b.secretUser || b.smtpUser || ''), String(b.secret).trim(), '')
   const nc = get<Credential>('credentials', String(b.cred ?? ''))
-  if (!nc) throw bad('贴上机器人令牌 / Webhook 地址 / 邮箱授权码')
+  if (!nc) throw bad(b.kind === 'sms' ? '选一个短信凭证（凭证 → 短信，先存好阿里云 / 腾讯云 / AWS 的短信账号）' : '贴上机器人令牌 / Webhook 地址 / 邮箱授权码')
+  // 短信：号码、用哪个模板；模板里的变量现在就读出来（发的时候把提醒塞进去）
+  let smsCfg: Pick<notify.Notifier, 'to' | 'tpl' | 'tplVars'> = {}
+  if (b.kind === 'sms') {
+    if (!sms.isSms(nc)) throw bad('这个凭证不是短信凭证')
+    let to: string[]
+    try { to = sms.phones(String(b.to ?? '')) } catch (e) { throw bad((e as Error).message) }
+    if (!to.length) throw bad('发给谁：填手机号（几个用逗号隔开）')
+    if (nc.kind === 'AWS 短信') smsCfg = { to: to.join(',') }
+    else {
+      const tpl = String(b.tpl ?? '').trim() || sms.templatesOf(nc)[0]
+      if (!tpl) throw bad('选一个模板：凭证里先填审核通过的模板 CODE / ID')
+      let vars: string[] = []
+      try { const r = await sms.check(nc, getSecret(nc.id) ?? ''); const t = r.templates.find((x) => x.code === tpl); if (t?.ok === false) throw new Error(`模板 ${tpl}：${t.status}`); vars = t?.vars ?? [] } catch (e) { throw bad((e as Error).message) }
+      smsCfg = { to: to.join(','), tpl, tplVars: vars }
+    }
+  }
   // Telegram：没填 chat_id 就去机器人最近收到的消息里找（先给机器人发一句话）
   if (b.kind === 'telegram' && !b.chatId) {
     try {
@@ -2172,12 +2205,13 @@ route('POST', '/api/notifiers', async (c) => {
   const n: notify.Notifier = {
     id: uid('nt'), kind: b.kind, name: String(b.name ?? b.kind).slice(0, 40), enabled: true, cred: String(b.cred), projects: projectIds(b.projects),
     chatId: b.chatId ? String(b.chatId) : undefined, smtpHost: b.smtpHost ? String(b.smtpHost) : undefined, smtpPort: Number(b.smtpPort) || undefined, smtpUser: b.smtpUser ? String(b.smtpUser) : undefined, to: b.to ? String(b.to) : undefined,
+    ...smsCfg,
   }
   if (n.kind === 'telegram' && !n.chatId) throw bad('没找到 chat_id：先在 Telegram 里给你的机器人发一句话（群里用就把机器人拉进群、在群里发一句），再点「加上」')
   if (n.kind === 'email' && (!n.smtpHost || !n.to)) throw bad('邮件要填 SMTP 服务器和收件人')
   audit({ via: '—', action: 'notifier.add', target: `${n.kind} · ${n.name}`, level: '写', result: '成功', how: '本人' })
   put('notifiers', n)
-  hub.channelAdded(n.id)
+  hub.channelAdded(n.id, n.kind === 'sms' ? ['critical'] : undefined) // 短信按条收费：默认只接「严重」
   emit({ t: 'put', coll: 'notifiers', item: notify.pub(n) })
   return notify.pub(n)
 })

@@ -127,9 +127,9 @@ export function saveConfig(patch: Partial<NotifyCfg>): NotifyCfg {
 }
 
 /** 新加的外部渠道默认接严重和重要；删掉的从各等级去掉 */
-export function channelAdded(id: string) {
+export function channelAdded(id: string, levels: Level[] = ['critical', 'high']) {
   const c = config()
-  saveConfig({ ways: { ...c.ways, critical: { ...c.ways.critical, channels: [...c.ways.critical.channels, id] }, high: { ...c.ways.high, channels: [...c.ways.high.channels, id] } } })
+  saveConfig({ ways: Object.fromEntries(LEVELS.map((l) => [l, levels.includes(l) ? { ...c.ways[l], channels: [...c.ways[l].channels, id] } : c.ways[l]])) as NotifyCfg['ways'] })
 }
 export function channelRemoved(id: string) {
   const c = config()
@@ -346,7 +346,8 @@ export function notify(a: NotifyInput): NotifyEvent {
       if (pushId && gotAt(pushId)) return
       const e = getEvent(ev.id)
       if (!e) return
-      const rest = all<channels.Notifier>('notifiers').filter((n) => n.enabled && !used.has(n.id) && (!n.projects?.length || !a.project || n.projects.includes(a.project)))
+      // 短信按条收费：只有「严重」的才改发短信（等你决定的不发）
+      const rest = all<channels.Notifier>('notifiers').filter((n) => n.enabled && !used.has(n.id) && (n.kind !== 'sms' || level === 'critical') && (!n.projects?.length || !a.project || n.projects.includes(a.project)))
       for (const n of rest) {
         const idx = e.results.push({ way: 'fallback', id: n.id, name: `${n.name}（手机没收到，改发）` }) - 1
         saveEvent(e)

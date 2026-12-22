@@ -377,8 +377,76 @@ export const CRED_META: CredGroupMeta[] = [
     }],
   },
   {
+    group: '短信',
+    desc: '项目发验证码、通知用的短信账号（阿里云、腾讯云、AWS），也能在「通知」里让 Opero 把严重的事发短信给你。员工写 {{secret:名字}} 用密钥，看不到值',
+    note: '国内短信要先在控制台申请签名和模板、审核通过才能发；测试连接不花钱，只查签名和模板的审核状态，存好以后在凭证里能「试发一条」',
+    types: [
+      {
+        kind: '阿里云短信', testable: true,
+        fields: [
+          { key: 'akId', label: 'AccessKey ID', placeholder: 'LTAI…' },
+          { key: 'sign', label: '签名名称', placeholder: '比如：错题本', hint: '「签名管理」里审核通过的签名，原样照抄' },
+          { key: 'templates', label: '模板 CODE', placeholder: 'SMS_123456789, SMS_987654321', hint: '「模板管理」里审核通过的模板，几个用逗号隔开；第一个是默认' },
+        ],
+        secret: { label: 'AccessKey Secret' },
+        guide: {
+          link: { label: '打开阿里云短信控制台', url: 'https://dysms.console.aliyun.com/overview' },
+          steps: [
+            '点上面的按钮，登录阿里云；第一次用先开通短信服务',
+            '「国内消息 → 签名管理」申请签名（公司 / App 名称），「模板管理」申请模板（验证码、通知各一个），等审核通过',
+            '要让 Opero 发提醒给你：申请一个通知类模板，内容像「Opero 提醒：${content}，请尽快处理。」',
+            '去 RAM 访问控制（https://ram.console.aliyun.com/users/new）建一个只发短信的用户：勾「使用永久 AccessKey 访问」，权限只加 AliyunDysmsFullAccess',
+            '把 AccessKey ID、Secret、签名名称、模板 CODE 填到下面，点「测试连接」看签名和模板是不是都审核通过了',
+          ],
+          perms: 'AliyunDysmsFullAccess（只给短信，别用主账号的 AccessKey）',
+        },
+      },
+      {
+        kind: '腾讯云短信', testable: true,
+        fields: [
+          { key: 'akId', label: 'SecretId', placeholder: 'AKID…' },
+          { key: 'appId', label: 'SDKAppID', placeholder: '1400 开头的 10 位数字', hint: '「应用管理 → 应用列表」里的 SDKAppID' },
+          { key: 'sign', label: '签名内容', placeholder: '比如：错题本', hint: '「签名管理」里审核通过的签名内容，原样照抄' },
+          { key: 'templates', label: '模板 ID', placeholder: '1234567, 2345678', hint: '「正文模板管理」里审核通过的模板 ID，几个用逗号隔开；第一个是默认' },
+        ],
+        secret: { label: 'SecretKey' },
+        guide: {
+          link: { label: '打开腾讯云短信控制台', url: 'https://console.cloud.tencent.com/smsv2' },
+          steps: [
+            '点上面的按钮，登录腾讯云；第一次用先开通短信，「应用管理」里有一个默认应用，复制它的 SDKAppID',
+            '「国内短信 → 签名管理」申请签名，「正文模板管理」申请模板，等审核通过',
+            '要让 Opero 发提醒给你：申请一个通知类模板，内容像「Opero 提醒：{1}，请尽快处理。」',
+            '去访问管理（https://console.cloud.tencent.com/cam）新建子用户：访问方式勾「编程访问」，权限只加 QcloudSMSFullAccess',
+            '把 SecretId、SecretKey、SDKAppID、签名、模板 ID 填到下面，点「测试连接」：看模板审核状态和套餐包还剩多少',
+          ],
+          perms: 'QcloudSMSFullAccess（只给短信）',
+        },
+      },
+      {
+        kind: 'AWS 短信', label: 'AWS 短信（SNS）', testable: true,
+        fields: [
+          { key: 'akId', label: 'Access key ID', placeholder: 'AKIA…' },
+          { key: 'region', label: '区域', def: 'us-east-1', placeholder: 'us-east-1', hint: '在哪个区域发：要和 SNS 里开通短信的区域一样' },
+          { key: 'sender', label: '发件人 ID', optional: true, hint: '有的国家能显示成字母名字（比如 Opero），不支持的国家会忽略；不填也行' },
+        ],
+        secret: { label: 'Secret access key' },
+        guide: {
+          link: { label: '打开 AWS SNS 短信', url: 'https://console.aws.amazon.com/sns/v3/home#/mobile/text-messaging' },
+          steps: [
+            'AWS 发的是文字，不用申请模板；新账号默认在「短信沙盒」里，只能发给验证过的号码',
+            '点上面的按钮，在 SNS → Text messaging (SMS) 里先加你自己的手机号验证；要发给任何号码，点「Exit SMS sandbox」申请移出沙盒',
+            '去 IAM（https://console.aws.amazon.com/iam/home#/users/create）建一个用户 opero-sms，权限勾 AmazonSNSFullAccess（或者自己写一个只有 sns:Publish 的策略）',
+            '进到这个用户 → Security credentials → Create access key → 选「Application running outside AWS」，复制两个 Key 贴到下面',
+            '点「测试连接」：看能不能用、是不是还在沙盒里',
+          ],
+          perms: 'AmazonSNSFullAccess（或只给 sns:Publish、sns:GetSMSSandboxAccountStatus）',
+        },
+      },
+    ],
+  },
+  {
     group: '消息渠道',
-    desc: '收邮件 / Slack、提醒发到 Telegram、企业微信、钉钉、飞书、邮件',
+    desc: '收邮件 / Slack、提醒发到 Telegram、企业微信、钉钉、飞书、邮件、短信',
     types: [],
     goto: { page: 'channels', label: '去「消息渠道」接入（每种都有分步说明）' },
   },

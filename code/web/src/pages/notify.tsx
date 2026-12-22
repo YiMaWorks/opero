@@ -237,7 +237,7 @@ export function NotifyPage({ nav }: PageProps) {
           <p className="hint">「严重」的不受这里影响，一律用闹钟铃声追着响；手机自己的免打扰照旧。要 App 支持按场景（自己打包的新版本）。</p>
         </Section>
       </div>
-      {add && <AddOutSheet kind={add} creds={creds.filter((x) => x.group === '消息渠道')} onClose={() => setAdd(null)} />}
+      {add && <AddOutSheet kind={add} creds={creds.filter((x) => x.group === (add === 'sms' ? '短信' : '消息渠道'))} onClose={() => setAdd(null)} />}
     </div>
   )
 }
