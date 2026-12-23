@@ -81,10 +81,7 @@ function needVerify(c: Ctx) {
 }
 
 function setCookie(c: Ctx, token: string | null) {
-  const secure = isHttps(c.req) ? '; Secure' : ''
-  c.res.setHeader('Set-Cookie', token
-    ? `${auth.COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 86400}${secure}`
-    : `${auth.COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`)
+  c.res.setHeader('Set-Cookie', auth.cookieHeader(token, isHttps(c.req)))
 }
 
 // ---------- 开机 / 登录 ----------

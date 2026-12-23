@@ -15,28 +15,7 @@ export function ProjectRail({ sessions, employees, workspaces, value, onChange }
   sessions: Session[]; employees: Employee[]; workspaces: Workspace[]; value: ProjFilter; onChange: (v: ProjFilter) => void
 }) {
   const order = useStore((s) => s.settings.projOrder) ?? []
-  const empOf = new Map(employees.map((e) => [e.id, e]))
-  const latest = new Map<string, number>()
-  const waiting = new Set<string>()
-  let noneLatest = -1
-  let noneWaiting = false
-  for (const s of sessions) {
-    const e = empOf.get(s.employee)
-    if (!e) continue
-    const ts = s.ts ?? 0
-    if (e.workspace && workspaces.some((w) => w.id === e.workspace)) {
-      latest.set(e.workspace, Math.max(latest.get(e.workspace) ?? 0, ts))
-      if (s.waiting) waiting.add(e.workspace)
-    } else {
-      noneLatest = Math.max(noneLatest, ts)
-      if (s.waiting) noneWaiting = true
-    }
-  }
-  const has = workspaces.filter((w) => latest.has(w.id))
-  const ranked = [
-    ...order.map((id) => has.find((w) => w.id === id)).filter((w): w is Workspace => !!w),
-    ...has.filter((w) => !order.includes(w.id)).sort((a, b) => (latest.get(b.id) ?? 0) - (latest.get(a.id) ?? 0)),
-  ]
+  const { ranked, waiting, noneLatest, noneWaiting } = rankProjects(sessions, employees, workspaces, order)
 
   // ---- 拖动排序：按住移过 5 像素才算拖（不然就是点一下选它）；拖的过程放 ref，松手存进设置 ----
   const drag = useRef<{ id: string; y: number; moved: boolean; list: string[] } | null>(null)
@@ -106,6 +85,33 @@ export function ProjectRail({ sessions, employees, workspaces, value, onChange }
       )}
     </nav>
   )
+}
+
+/** 项目的顺序（项目栏和会话列表「按项目分组」共用）：主人拖过的按拖的，没排过的按最近有消息的；顺带算出哪些项目有员工在等你决定 */
+export function rankProjects(sessions: Session[], employees: Employee[], workspaces: Workspace[], order: string[]) {
+  const empOf = new Map(employees.map((e) => [e.id, e]))
+  const latest = new Map<string, number>()
+  const waiting = new Set<string>()
+  let noneLatest = -1
+  let noneWaiting = false
+  for (const s of sessions) {
+    const e = empOf.get(s.employee)
+    if (!e) continue
+    const ts = s.ts ?? 0
+    if (e.workspace && workspaces.some((w) => w.id === e.workspace)) {
+      latest.set(e.workspace, Math.max(latest.get(e.workspace) ?? 0, ts))
+      if (s.waiting) waiting.add(e.workspace)
+    } else {
+      noneLatest = Math.max(noneLatest, ts)
+      if (s.waiting) noneWaiting = true
+    }
+  }
+  const has = workspaces.filter((w) => latest.has(w.id))
+  const ranked = [
+    ...order.map((id) => has.find((w) => w.id === id)).filter((w): w is Workspace => !!w),
+    ...has.filter((w) => !order.includes(w.id)).sort((a, b) => (latest.get(b.id) ?? 0) - (latest.get(a.id) ?? 0)),
+  ]
+  return { ranked, waiting, noneLatest, noneWaiting, latest }
 }
 
 /** 会话按选的项目筛（全部 / 某个项目 / 没挂项目的） */

@@ -6,7 +6,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { cfg } from './config.ts'
 import { all, kvGet, kvSet } from './db.ts'
-import { clientIp, HttpError, json, match, parseCookies, readBody, type Ctx } from './http.ts'
+import { clientIp, HttpError, isHttps, json, match, parseCookies, readBody, type Ctx } from './http.ts'
 import * as auth from './auth.ts'
 import { expireStaleCards, interruptedRuns, migrateBuilds, migrateEmployeeCreds, migrateMenus, migrateRoles, migrateCostReset } from './api.ts'
 import * as runner from './runner.ts'
@@ -101,6 +101,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     let viaBearer = false
     if (m.r.auth === 'owner' || m.r.auth === 'none') {
       c.sess = auth.findSession(parseCookies(req.headers.cookie)[auth.COOKIE]) ?? undefined
+      // 网页一直在用：cookie 跟着续 30 天（以前只在登录时发一次，登录满 30 天就被浏览器扔掉，用着用着突然退出登录）
+      if (c.sess?.touched) res.setHeader('Set-Cookie', auth.cookieHeader(c.sess.token, isHttps(req)))
       if (!c.sess && bearer) { c.sess = auth.findSession(bearer) ?? undefined; viaBearer = !!c.sess }
     }
     if (m.r.auth === 'owner') {

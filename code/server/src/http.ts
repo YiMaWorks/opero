@@ -18,7 +18,7 @@ export interface Ctx {
   raw?: Buffer
   ip: string
   /** 登录的会话（auth = owner 时有） */
-  sess?: { token: string; verified: number; device: string | null }
+  sess?: { token: string; verified: number; device: string | null; touched?: boolean }
   /** 手机外壳的设备（auth = device 时有） */
   device?: { id: string }
   /** MCP 调用的那一轮（auth = mcp 时有） */

@@ -41,14 +41,22 @@ export function newSession(device: string | null = null, kind: SessionKind = 'we
   return token
 }
 
+/** 找会话：30 天没用才过期（一直在用就一直有效）。touched = 这次顺手把「最后用过」往后挪了（最多一分钟一次），网页借这个时机把 cookie 也续上 */
 export function findSession(token: string | undefined) {
   if (!token) return null
   const r = db.prepare('SELECT token, created, seen, verified, device FROM auth_sessions WHERE token = ?').get(sha(token)) as
     { token: string; created: number; seen: number; verified: number; device: string | null } | undefined
   if (!r) return null
   if (Date.now() - r.seen > SESSION_DAYS * 86400_000) { endSession(token); return null }
-  if (Date.now() - r.seen > 60_000) db.prepare('UPDATE auth_sessions SET seen = ? WHERE token = ?').run(Date.now(), r.token)
-  return { token, verified: r.verified, device: r.device }
+  const touched = Date.now() - r.seen > 60_000
+  if (touched) db.prepare('UPDATE auth_sessions SET seen = ? WHERE token = ?').run(Date.now(), r.token)
+  return { token, verified: r.verified, device: r.device, touched }
+}
+
+/** 登录 cookie：Max-Age 和会话一样 30 天；用着的时候会不断续（见 main.ts），不然登录满 30 天浏览器就把 cookie 扔了，用着用着突然要重新登录 */
+export function cookieHeader(token: string | null, secure: boolean) {
+  const s = secure ? '; Secure' : ''
+  return token ? `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}${s}` : `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${s}`
 }
 
 export function endSession(token: string) { db.prepare('DELETE FROM auth_sessions WHERE token = ?').run(sha(token)) }
