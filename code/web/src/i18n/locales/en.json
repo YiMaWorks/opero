@@ -6235,5 +6235,6 @@
 "现在的顺序":"Current order",
 "电脑上左边项目栏用的也是这个顺序，换台设备也一样。":"The project bar on the left of the desktop uses the same order, on every device.",
 "有新消息就自动顶上来":"Jumps up on new messages",
-"顺序固定，不会自己变":"Fixed order, never moves"
+"顺序固定，不会自己变":"Fixed order, never moves",
+"换台设备也是这个顺序。":"Same order on every device."
 }

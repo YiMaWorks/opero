@@ -136,16 +136,17 @@ function Grouped({ sessions, employees, current, mobile, onOpen, onMenu, onPin }
   onOpen: (id: string) => void; onMenu: (id: string, x: number, y: number) => void; onPin: (id: string) => void
 }) {
   const workspaces = useStore((st) => st.workspaces)
-  const order = useStore((st) => st.settings.projOrder) ?? []
+  const order = useStore((st) => st.settings.groupOrder) ?? [] // 分组自己的顺序：没设 = 按最近聊天（和项目栏拖出来的顺序分开）
   const [fold, setFold] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem(FOLD_KEY) ?? '[]') } catch { return [] } })
   const toggle = (id: string) => { const next = fold.includes(id) ? fold.filter((x) => x !== id) : [...fold, id]; setFold(next); localStorage.setItem(FOLD_KEY, JSON.stringify(next)) }
   const empOf = new Map(employees.map((e) => [e.id, e]))
-  const { ranked, latest } = rankProjects(sessions, employees, workspaces, order)
+  const { ranked, latest, noneLatest } = rankProjects(sessions, employees, workspaces, order)
   const [sorting, setSorting] = useState(false)
   const wsOf = (s: Session) => { const w = empOf.get(s.employee)?.workspace; return w && workspaces.some((x) => x.id === w) ? w : 'none' }
-  const groups = [...ranked.map((w) => ({ id: w.id, name: w.name, color: projColor(w.id, workspaces) })), { id: 'none', name: '其它', color: 'var(--sub)' }]
-    .map((g) => ({ ...g, list: sessions.filter((s) => wsOf(s) === g.id) }))
-    .filter((g) => g.list.length)
+  const all = [...ranked.map((w) => ({ id: w.id, name: w.name, color: projColor(w.id, workspaces), at: latest.get(w.id) ?? 0 })), { id: 'none', name: '其它', color: 'var(--sub)', at: noneLatest }]
+  // 按最近聊天：「其它」也一起按最近消息排（刚聊过的组都顶上来）；自己排的：「其它」固定最后
+  if (!order.length) all.sort((a, b) => b.at - a.at)
+  const groups = all.map((g) => ({ ...g, list: sessions.filter((s) => wsOf(s) === g.id) })).filter((g) => g.list.length)
   return (
     <>
       {groups.map((g) => {
@@ -177,19 +178,19 @@ function Grouped({ sessions, employees, current, mobile, onOpen, onMenu, onPin }
 }
 
 /** 分组顺序：「按最近聊天」（默认：哪个项目最近有消息就顶到最上面）/「自己排」（上移 / 下移 / 移到最前，点了马上存）。
- *  和电脑上项目栏的顺序是同一个设置（projOrder：空 = 按最近），换台设备也一样；「其它」固定最后。
+ *  存在设置 groupOrder 里（空 = 按最近），换台设备也一样；和电脑上项目栏拖出来的顺序（projOrder）分开。「其它」固定最后。
  *  两种都把现在的顺序列出来：按最近时每行写「几分钟前有消息」，看得出为什么这么排 */
 function SortSheet({ ids, custom, latest, onClose }: { ids: string[]; custom: boolean; latest: Map<string, number>; onClose: () => void }) {
   const workspaces = useStore((st) => st.workspaces)
   const [manual, setManual] = useState(custom)
   const [list, setList] = useState(ids)
   const auto = [...ids].sort((x, y) => (latest.get(y) ?? 0) - (latest.get(x) ?? 0))
-  const save = (next: string[]) => { setList(next); setSettings({ projOrder: next }) }
+  const save = (next: string[]) => { setList(next); setSettings({ groupOrder: next }) }
   const move = (i: number, to: number) => { if (to < 0 || to >= list.length) return; const l = list.slice(); const [x] = l.splice(i, 1); l.splice(to, 0, x); save(l) }
   const pick = (m: boolean) => {
     if (m === manual) return
     setManual(m)
-    if (!m) { setSettings({ projOrder: [] }); toast('已改成按最近聊天排') } else save(auto)
+    if (!m) { setSettings({ groupOrder: [] }); toast('已改成按最近聊天排') } else save(auto)
   }
   const shown = manual ? list : auto
   const ago = (t?: number) => { if (!t) return '还没有消息'; const m = Math.round((Date.now() - t) / 60_000); return m < 1 ? '刚刚有消息' : m < 60 ? `${m} 分钟前有消息` : m < 1440 ? `${Math.round(m / 60)} 小时前有消息` : `${Math.round(m / 1440)} 天前有消息` }
@@ -226,9 +227,9 @@ function SortSheet({ ids, custom, latest, onClose }: { ids: string[]; custom: bo
               </div>
             )
           })}
-          <div className="sort-item fixed"><span className="sort-no">·</span><span className="sort-main"><b>其它</b><small>没挂项目的员工，固定在最后</small></span></div>
+          {manual && <div className="sort-item fixed"><span className="sort-no">·</span><span className="sort-main"><b>其它</b><small>没挂项目的员工，固定在最后</small></span></div>}
         </div>
-        <p className="hint">电脑上左边项目栏用的也是这个顺序，换台设备也一样。</p>
+        <p className="hint">换台设备也是这个顺序。</p>
         <div className="row-actions"><button type="button" className="btn primary" onClick={onClose}>好了</button></div>
       </div>
     </Sheet>

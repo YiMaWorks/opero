@@ -492,6 +492,8 @@ export interface Settings {
   phrases?: string[] // 常用语：聊天输入框点一下就填进去
   /** 会话页项目栏的顺序（主人拖出来的，项目 id）；空 = 按最近有消息的排 */
   projOrder?: string[]
+  /** 会话列表「按项目分组」的分组顺序（主人在「分组顺序」里选了「自己排」才有）；空 = 按最近聊天，有新消息的组自动顶上来。和项目栏的 projOrder 分开 */
+  groupOrder?: string[]
   /** 风格：'system' = 跟随系统（浅色用 themeLight、深色用 themeDark）；'custom' = 自己挑的三个颜色；其它 = themes.ts 里某一套的 key */
   theme: string
   themeLight: string

@@ -835,7 +835,7 @@ function start(emp: Employee, text: string, files: Attachment[]) {
     let replay = false
     // 上一轮已经收尾、进程还在等后台任务的：开新一轮前停掉（两个进程不能同时续一个会话）
     const old = lingering.get(emp.id)
-    if (old) { lingering.delete(emp.id); killTree(old.proc) }
+    if (old) { lingering.delete(emp.id); byToken.delete(old.token); killTree(old.proc) }
     // 记忆仓库（没有就建、Opero 管的那段对一遍）和项目（拉到最新）
     // 项目员工：记忆就是项目的 docs/，不另建
     if (!ws) step('在准备记忆…')
@@ -1151,6 +1151,7 @@ function onClaude(l: Live, emp: Employee, ev: any) {
       } else if (ev.subtype === 'compact_boundary') { l.compacting = false; thinking(l, emp) }
       return
     case 'stream_event':
+      if (ev.parent_tool_use_id) return // 子任务（Task / 后台 agent）的流：不是主 AI 在写
       onStream(l, emp, ev.event)
       return
     case 'rate_limit_event':
@@ -1159,6 +1160,11 @@ function onClaude(l: Live, emp: Employee, ev: any) {
       return
     case 'assistant': {
       const m = ev.message
+      // 子任务（Task / 后台 agent）说的话：它干活的过程，不是员工回主人的话；它说完也不等于这一轮答完了。只用它的工具调用更新状态
+      if (ev.parent_tool_use_id) {
+        for (const b of m?.content ?? []) if (b.type === 'tool_use') { stepStart(l, String(b.id ?? ''), b.name, b.input); setStatus(l, toolLine(b.name, b.input)) }
+        return
+      }
       if (m?.stop_reason === 'end_turn' && !(m.content ?? []).some((b: any) => b?.type === 'tool_use')) setTimeout(() => answeredNow(l), 0) // 先把这段话说出去再改状态
       const u = m?.usage
       if (u) l.ctx = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
@@ -1304,8 +1310,8 @@ function finishEarly(l: Live, why: 'result' | 'answered') {
 }
 function finish(l: Live, code: number | null) {
   if (l.doneTimer) { clearTimeout(l.doneTimer); l.doneTimer = undefined }
-  // 已经提前收尾过：进程这才退出，清掉记录就行
-  if (l.finished) { if (lingering.get(l.emp) === l) lingering.delete(l.emp); return }
+  // 已经提前收尾过：进程这才退出，清掉记录就行（它在后台跑的子任务到这时才算真做完，这一轮的钥匙这时才作废）
+  if (l.finished) { if (lingering.get(l.emp) === l) lingering.delete(l.emp); setTimeout(() => byToken.delete(l.token), 10_000); return }
   l.finished = true
   finishing.add(l.emp)
   live.delete(l.emp)
@@ -1314,7 +1320,8 @@ function finish(l: Live, code: number | null) {
   lastSteps.set(l.sid, l.steps)
   l.unwatch()
   if (l.idle) { clearTimeout(l.idle); l.idle = undefined }
-  setTimeout(() => byToken.delete(l.token), 10_000)
+  // 提前收尾（进程还留着等它的后台任务）：钥匙先别作废，后台的子任务还要调 Opero 的工具；进程退出 / 被下一轮停掉时再作废
+  if (lingering.get(l.emp) !== l) setTimeout(() => byToken.delete(l.token), 10_000)
   cancelPending(l.runId, '员工这一轮已经结束')
   const emp = get<Employee>('employees', l.emp)
   if (l.ctx && emp) saveEmp(emp.id, { contextUsed: Math.min(100, Math.round((100 * l.ctx) / 200_000)) })
