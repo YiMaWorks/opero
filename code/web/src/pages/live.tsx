@@ -12,6 +12,7 @@ import { Markdown } from '../components/Markdown'
 import { LessAskRows, WorkSheet } from '../components/WorkSheet'
 import { EditableAvatar } from '../components/AvatarPicker'
 import { EgressSection } from '../components/Egress'
+import { DebugMachinesSection } from '../components/DebugMachines'
 import { FolderGit2, GitCommitHorizontal, HardDrive, KeyRound, MessageCircle, Trash2 } from 'lucide-react'
 import { ReleaseSection } from './release'
 import { AskBar, Manual } from '../components/AskBar'
@@ -418,6 +419,7 @@ export function LiveServersPage({ nav }: PageProps) {
         )}
         <Section title={`员工能在上面干活 · ${work.length}`}>{work.map(row)}</Section>
         {ssh.length > 0 && <Section title={`只用 SSH 连 · ${ssh.length}`}>{ssh.map(row)}</Section>}
+        <DebugMachinesSection />
         <EgressSection onJoin={() => nav.push({ page: 'serverAdd' })} />
         <p className="hint">接入别的服务器：点右上角「接入」→ 复制一条命令到那台机器用 root 跑 → 几秒后这里就出现。那台机器不用开端口；原来装的别的 Agent 不受影响。</p>
         <Section title="指纹和迁移">

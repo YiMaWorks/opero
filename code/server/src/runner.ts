@@ -92,6 +92,8 @@ interface Live {
   /** 这一轮已经收尾了（报了结果 / 答完了等不到结果）：进程可能还在等后台任务，留着不硬杀；之后的输出只把说的话放进聊天 */
   finished?: boolean
   doneTimer?: ReturnType<typeof setTimeout>
+  /** 这一轮已经说过「用量到上限」（Codex 的错误事件、进程退出都会带，只说一次） */
+  limitSaid?: boolean
   lastStreamAt?: number
   /** 接口忙在重试：等到这个时间；在压缩上下文 */
   waitUntil?: number
@@ -1215,11 +1217,13 @@ function onCodex(l: Live, emp: Employee, ev: any) {
       l.ok = true
       return
     }
-    case 'turn.failed':
-      system(l.sid, `这一轮失败了：${scrub(String(ev.error?.message ?? ''), l.secrets).slice(0, 500)}`)
+    case 'turn.failed': {
+      const msg = scrub(String(ev.error?.message ?? ''), l.secrets)
+      if (!limitHit(l, msg)) system(l.sid, `这一轮失败了：${msg.slice(0, 500)}`)
       return
+    }
     case 'error':
-      if (ev.message) system(l.sid, scrub(String(ev.message), l.secrets).slice(0, 500))
+      if (ev.message && !limitHit(l, String(ev.message))) system(l.sid, scrub(String(ev.message), l.secrets).slice(0, 500))
       return
     case 'item.started':
     case 'item.completed': {
@@ -1286,9 +1290,11 @@ export function onMiniMax(l: Live, emp: Employee, ev: any) {
       l.ok = true
       return
     }
-    case 'turn.failed':
-      system(l.sid, `这一轮失败了：${scrub(String(ev.error?.message ?? ev.status ?? ''), l.secrets).slice(0, 500)}`)
+    case 'turn.failed': {
+      const msg = scrub(String(ev.error?.message ?? ev.status ?? ''), l.secrets)
+      if (!limitHit(l, msg)) system(l.sid, `这一轮失败了：${msg.slice(0, 500)}`)
       return
+    }
   }
 }
 
@@ -1393,6 +1399,21 @@ export function resetIn(text: string, cred?: string, now = Date.now()): number {
   if (full.length) return cap(Math.max(...full) - now)
   const ep = text.match(/limit reached\|(\d{10})\b/i)
   if (ep) return cap(Number(ep[1]) * 1000 - now)
+  // Codex：「try again at Jan 19th, 2027 10:30 AM」（执行器那台的本地时间）：具体日期，可能是几周后，不封顶 7 天
+  const MON = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+  const at = text.match(/try again at\s+([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4})\s+)?(\d{1,2}):(\d{2})\s*(am|pm)?/i)
+  if (at && MON.includes(at[1].toLowerCase())) {
+    let h = Number(at[4])
+    if (at[6]) h = (h % 12) + (/pm/i.test(at[6]) ? 12 : 0)
+    const mon = MON.indexOf(at[1].toLowerCase())
+    const year = at[3] ? Number(at[3]) : new Date(now).getFullYear()
+    let t = new Date(year, mon, Number(at[2]), h, Number(at[5])).getTime()
+    if (!at[3] && t <= now) t = new Date(year + 1, mon, Number(at[2]), h, Number(at[5])).getTime()
+    if (t > now) return Math.min(366 * 86400_000, t - now)
+  }
+  // 「try again in 2 days 3 hours」「try again in 45 minutes」
+  const inN = text.match(/try again in\s+(?:(\d+)\s*days?)?[\s,]*(?:(\d+)\s*h(?:ours?|rs?)?)?[\s,]*(?:(\d+)\s*m(?:in(?:utes?|s)?)?)?/i)
+  if (inN && (inN[1] || inN[2] || inN[3])) return Math.min(366 * 86400_000, Math.max(60_000, ((Number(inN[1] ?? 0) * 24 + Number(inN[2] ?? 0)) * 60 + Number(inN[3] ?? 0)) * 60_000))
   const m = text.match(/resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+(?:\/[A-Za-z_+-]+)+|UTC)\))?/i)
   if (!m) return 60 * 60_000
   let h = Number(m[1])
@@ -1412,13 +1433,24 @@ export function resetIn(text: string, cred?: string, now = Date.now()): number {
   return cap(t - now)
 }
 
-function limitHit(l: Live, text: string) {
-  if ((l.exec !== 'claude' && l.exec !== 'codex') || !l.cred || !/usage limit|rate.?limit|limit reached|429|quota|too many requests|5-hour limit|weekly limit|try again in/i.test(text)) return
-  markLimited(l.cred, resetIn(text, l.cred))
-  const name = get<Credential>('credentials', l.cred)?.name ?? '这个账号'
+export const LIMIT_RE = /usage limit|rate.?limit|limit reached|429|quota|too many requests|5-hour limit|weekly limit|try again (in|at)/i
+/** 用量到上限：说人话（几点恢复、还能换哪个），不自动换账号。说过了返回 true（同一轮只说一次） */
+function limitHit(l: Live, text: string): boolean {
+  if ((l.exec !== 'claude' && l.exec !== 'codex') || !LIMIT_RE.test(text)) return false
+  if (l.limitSaid) return true
+  l.limitSaid = true
+  const ms = resetIn(text, l.cred)
+  if (l.cred) markLimited(l.cred, ms)
+  const exe = l.exec === 'codex' ? 'Codex' : 'Claude'
+  const name = (l.cred && get<Credential>('credentials', l.cred)?.name) || `${exe} 默认账号`
+  const when = new Date(Date.now() + ms).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  const far = ms > 2 * 86400_000 ? `（还要等 ${Math.round(ms / 86400_000)} 天）` : ''
   // 不自动换账号（账号和项目是对应好的）：说清楚几点恢复、要换去哪换
   const others = accountsOf(l.exec).filter((id) => id !== l.cred && !isLimited(id) && quota.remaining(id) !== 0).map((id) => `「${get<Credential>('credentials', id)?.name ?? id}」`)
-  system(l.sid, `「${name}」${whyNot(l.cred)}。这个员工固定用这个账号，不会自动换：等恢复后说「继续」；要现在接着做，点上面员工那一栏（模型 · 账号）换一个账号${others.length ? `（现在能用的：${others.join('、')}）` : ''}，换好说「继续」`)
+  const otherExec = l.exec === 'codex' ? (accountsOf('claude').length ? 'Claude Code' : '') : (accountsOf('codex').length ? 'Codex' : '')
+  const ways = [others.length ? `换一个 ${exe} 账号（现在能用的：${others.join('、')}）` : '', otherExec ? `把执行器换成 ${otherExec}` : ''].filter(Boolean).join('，或者')
+  system(l.sid, `「${name}」用量到上限了，${when} 恢复${far}。这个员工固定用这个账号，不会自动换：等恢复后说「继续」${ways ? `；要现在接着做，点上面员工那一栏${ways}，换好说「继续」` : '；要现在接着做，到「应用 → AI 执行器」加一个账号，再在员工那一栏换过去'}`)
+  return true
 }
 
 function after(l: Live, code: number | null, emp: Employee | undefined) {
@@ -1426,7 +1458,8 @@ function after(l: Live, code: number | null, emp: Employee | undefined) {
   if (l.exec === 'codex') void syncCodexAuth(l.host, l.cred).catch(() => {})
   if (!l.stopped && !l.ok && code !== 0) {
     const err = scrub(l.stderr.trim(), l.secrets).split('\n').slice(-6).join('\n')
-    limitHit(l, err)
+    // 上限已经说过人话了：不再贴一遍「执行器退出了（1）」和英文原文
+    if (limitHit(l, err) || l.limitSaid) { hooks.idle?.(l.emp, l.stopped); hooks.freed?.(l.host); return }
     const hint = /Request not allowed|unsupported_country|not available in your (country|region)|forbidden/i.test(err) ? '\n\n这台服务器连 Anthropic 被拒绝（所在地区不支持）：到「应用 → AI 执行器」第 2 步「网络出口」把 Claude 设成经海外的服务器出去，或者让这个员工跑在海外那台。'
       : l.exec === 'codex' && codexMode(l.cred) === 'chatgpt' && /refresh|expired|sign in again|log ?in again|401|unauthorized/i.test(err) ? `\n\nChatGPT 登录失效了（「${get<Credential>('credentials', l.cred ?? '')?.name ?? 'Codex 账号'}」）：到「应用 → AI 执行器 → Codex」第 3 步再登录一次这个 ChatGPT 账号，登录好把旧的去掉。`
       : /auth|login|api key|401|credential|unauthorized|OAuth/i.test(err) ? '\n\n像是执行器没登录：到「应用 → AI 执行器」加一个账号（订阅登录或 API Key）。'

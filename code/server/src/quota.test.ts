@@ -180,3 +180,13 @@ test('令牌权限不够（403 user:profile，setup-token）：记住这个令�
     assert.equal(calls, 2, '换了令牌（比如重新完整登录）再试')
   } finally { globalThis.fetch = real }
 })
+
+test('Codex 的上限：认「try again at 具体日期」（可以是几周后，不封顶 7 天）和「try again in N 天 N 小时」', () => {
+  const now = new Date(2026, 11, 31, 11, 20).getTime() // 本地时间 12-31 11:20
+  const msg = "You've hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at Jan 19th, 2027 10:30 AM."
+  assert.equal(runner.resetIn(msg, undefined, now), new Date(2027, 0, 19, 10, 30).getTime() - now)
+  assert.equal(runner.resetIn('try again at Feb 3rd, 2027 3:05 PM.', undefined, now), new Date(2027, 1, 3, 15, 5).getTime() - now)
+  assert.equal(runner.resetIn('try again at Jan 2nd 9:00 AM', undefined, now), new Date(2027, 0, 2, 9, 0).getTime() - now, '没写年份、日子已过：明年')
+  assert.equal(runner.resetIn('Try again in 2 days 3 hours.', undefined, now), (2 * 24 + 3) * 3600_000)
+  assert.equal(runner.resetIn('try again in 45 minutes', undefined, now), 45 * 60_000)
+})

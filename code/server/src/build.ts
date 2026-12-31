@@ -23,13 +23,19 @@ import { hostRes } from './resources.ts'
 import * as pipes from './pipelines.ts'
 import { resourceBlock } from './policy.ts'
 import { failLog } from './faillog.ts'
+import * as debug from './debug.ts'
 export { failLog }
 
 export type BuildKind = 'node' | 'go' | 'android' | 'spring' | 'custom'
 export interface BuildCfg {
   kind: BuildKind
-  /** 在哪编：auto = 编之前看本地资源，够就本地、不够走流水线（默认）；local = 总是本地；pipeline = 总是流水线 */
-  where?: 'auto' | 'local' | 'pipeline'
+  /** 在哪编：auto = 编之前看本地资源，够就本地、不够走流水线（默认）；local = 总是本地；pipeline = 总是流水线；
+   *  debug = 在调试机（主人的 Mac，docs/调试机.md 5.7）上编：Unity / Cocos / 苹果这类服务器编不了的 */
+  where?: 'auto' | 'local' | 'pipeline' | 'debug'
+  /** 在调试机上编：tool 用什么编、unity 的编译方法、cocos 的构建参数、gradle 的任务和目录、产物在哪（默认 **\/*.apk）、最多编多久 */
+  debug?: { machine?: string; tool: 'unity' | 'cocos' | 'gradle' | 'xcode'; method?: string; buildOpts?: string; task?: string; dir?: string; out?: string; timeoutMin?: number
+    /** xcode：scheme、工程（.xcodeproj / .xcworkspace 的相对路径，不填自动找）、Debug / Release、导出方式（development / ad-hoc / app-store）、simulator = 编给模拟器（出 .app，不签名） */
+    scheme?: string; xcproject?: string; configuration?: string; exportMethod?: string; simulator?: boolean }
   /** 流水线用哪个打包工具（local = 没有流水线，只能本地编） */
   provider: 'yunxiao' | 'github' | 'gitlab' | 'jenkins' | 'local'
   /** 代码在仓库的哪个子目录（node / go / android / spring 用） */
@@ -474,6 +480,7 @@ type Step = (msg: string) => void
 export async function run(w: Workspace, b: BuildComp, rid: string, sha: string, step: Step, branch?: string): Promise<BuildRun> {
   const dir = path.join(cfg.data, 'releases', rid)
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (whereOf(b) === 'debug') { await runDebug(w, b, sha || branch || w.branch, dir, step); return verify(dir) }
   const mode = await decideWhere(w, b, step)
   if (mode === 'local') await runLocal(w, { ...b, local: { server: b.local?.server || w.server || 'local' } }, rid, sha, dir, step)
   else if (b.provider === 'yunxiao') await runYunxiao(w, b, dir, step, branch || w.branch)
@@ -482,6 +489,42 @@ export async function run(w: Workspace, b: BuildComp, rid: string, sha: string, 
   else if (b.provider === 'jenkins') await pipes.jenkinsRun(w, b.jenkins!.cred, pipes.jenkinsJob(w, b, b.jenkins?.job), sha, rid, dir, step, unpack)
   else throw new Error('没有可用的流水线')
   return verify(dir)
+}
+
+/** 在调试机上编：排队 → 让 Mac 拉这个提交、用本机的 Unity / Cocos / gradle 编 → 日志边编边报 → 包交回来放进产物目录 */
+async function runDebug(w: Workspace, b: BuildComp, commit: string, dir: string, step: Step) {
+  const d = b.debug
+  if (!d?.tool) throw new Error('在调试机上编要选用什么编（unity / cocos / gradle）：build_set 的 debug.tool')
+  if (d.tool === 'xcode' && !d.scheme) throw new Error('Xcode 要给 scheme（debug.scheme）')
+  if (d.tool === 'unity' && !d.method) throw new Error('Unity 要给编译方法（debug.method，比如 BuildScript.BuildAndroid；项目里要有这个 Editor 脚本方法）')
+  if (!w.repo) throw new Error('这个项目没有仓库地址，调试机拉不了代码')
+  const m = debug.buildMachine(d.machine)
+  await debug.buildQueued(m.id, step, async () => {
+    step(`在调试机「${m.name}」上编（${d.tool}）…`)
+    let last = 0
+    let buf = ''
+    const r = await debug.run(m.id, 'build', {
+      repo: w.repo, commit, kind: d.tool, project: w.id, projectName: w.name, out: d.out || (d.tool === 'xcode' ? (d.simulator ? '**/*.app' : '**/*.ipa') : '**/*.apk'),
+      ...(b.cmd ? { cmd: b.cmd } : {}), ...(d.method ? { method: d.method } : {}), ...(d.scheme ? { scheme: d.scheme } : {}), ...(d.xcproject ? { xcproject: d.xcproject } : {}), ...(d.configuration ? { configuration: d.configuration } : {}), ...(d.exportMethod ? { exportMethod: d.exportMethod } : {}), ...(d.simulator ? { simulator: true } : {}), ...(d.buildOpts ? { buildOpts: d.buildOpts } : {}), ...(d.task ? { task: d.task } : {}), ...(d.dir ? { dir: d.dir } : {}), timeoutMin: d.timeoutMin ?? 90,
+    }, {
+      timeoutMs: ((d.timeoutMin ?? 90) + 10) * 60_000, gitCred: w.credential,
+      // 编译日志：攒着，最多 3 秒报一次最后几行（发布进度里看得到）
+      onLog: (t) => { buf = (buf + t).slice(-4000); if (Date.now() - last > 3000) { last = Date.now(); const tail = buf.trim().split('\n').slice(-3).join('\n'); if (tail) step(tail) } },
+    })
+    if (!r.ok) throw new Error(`调试机上编失败${r.code ? `（${r.code}）` : ''}：${r.error ?? ''}${buf ? `\n${buf.trim().split('\n').slice(-15).join('\n')}` : ''}`)
+    const files = (Array.isArray(r.data?.files) ? r.data.files : []) as { fileId: string; name: string; size?: number }[]
+    if (!files.length) throw new Error('调试机说编好了，但没交回产物（看 debug.out 配的路径对不对）')
+    for (const f of files) {
+      const src = debug.fileOf(String(f.fileId))
+      if (!src) throw new Error(`调试机交回的 ${f.name} 找不到了`)
+      fs.copyFileSync(src.path, path.join(dir, path.basename(f.name || src.name)))
+    }
+    const c = String(r.data?.commit ?? commit)
+    fs.writeFileSync(path.join(dir, 'COMMIT'), c)
+    if (!fs.existsSync(path.join(dir, 'VERSION'))) fs.writeFileSync(path.join(dir, 'VERSION'), c.slice(0, 8))
+    debug.noteBuilt(m.id, w.id, { files, commit: c })
+    step(`调试机编好了：${files.map((f) => f.name).join('、')}`)
+  })
 }
 
 /** 这次在哪编：auto 时看本地那台现在的资源（编译要多少见 policy.ts buildNeed），够就本地，不够走流水线；都不行就说清楚 */
@@ -718,6 +761,7 @@ export const providerName = (b?: BuildCfg) => {
   if (!b) return '不编译'
   const pipe = PIPE[b.provider]
   const where = whereOf(b)
+  if (where === 'debug') return `调试机（${b.debug?.tool === 'unity' ? 'Unity' : b.debug?.tool === 'cocos' ? 'Cocos' : b.debug?.tool === 'xcode' ? 'Xcode' : 'gradle'}）`
   return where === 'local' || !pipe ? '本地编' : where === 'pipeline' ? `${pipe}流水线` : `自动（本地资源够就本地，不够走${pipe}）`
 }
 

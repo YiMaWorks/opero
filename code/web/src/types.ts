@@ -80,7 +80,7 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export type Approval = 'auto' | 'edits' | 'ask' | 'plan'
 
 // ---------- 会话和消息 ----------
-export type CardType = 'issue' | 'change' | 'release' | 'query' | 'confirm' | 'ask' | 'generic' | 'run'
+export type CardType = 'issue' | 'change' | 'release' | 'query' | 'confirm' | 'ask' | 'generic' | 'run' | 'debug'
 export type Level = 'info' | 'warn' | 'danger'
 export type ButtonStyle = 'primary' | 'danger' | 'default' | 'ghost'
 

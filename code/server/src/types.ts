@@ -87,7 +87,7 @@ export interface Session {
 export interface CardAction { id: string; label: string; style?: 'primary' | 'danger' | 'default' | 'ghost'; tool?: string; panel?: string; args?: Record<string, unknown> }
 export interface Card {
   id: string
-  type: 'issue' | 'change' | 'release' | 'query' | 'confirm' | 'ask' | 'generic' | 'run'
+  type: 'issue' | 'change' | 'release' | 'query' | 'confirm' | 'ask' | 'generic' | 'run' | 'debug'
   v: 1
   state: 'open' | 'done'
   level: 'info' | 'warn' | 'danger'

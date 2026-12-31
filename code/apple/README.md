@@ -2,7 +2,9 @@
 
 一套 Swift + SwiftUI 代码，出 iPhone、iPad、Mac 三个原生 App。和后台怎么连、各端怎么分工，先读 `docs/多端架构.md` 和 `docs/api/README.md`。
 
-> 现状：**还没开工**，这里只有说明。负责苹果端的人从「第一步」做起，做完一步在下面「进度」里勾上。
+> 现状：聊天 App（iPhone / iPad / Mac）**还没开工**，这里只有说明。负责苹果端的人从「第一步」做起，做完一步在下面「进度」里勾上。
+>
+> **调试机（Mac 桌面端）** 是另一个独立的 App，在 `DebugMac/`（Swift Package，见 `DebugMac/README.md` 和 `docs/调试机.md`）：主人的 Mac 接进 Opero，员工远程用上面的手机、模拟器、Chrome，编 Unity / Cocos 的包。
 
 ## 技术选择
 

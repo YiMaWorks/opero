@@ -34,6 +34,7 @@ import { applyDirs, cleanDirs, cleanLogs, shq } from './serverdirs.ts'
 import { isReadSql, runQuery, schemaOf } from './dbconn.ts'
 import { gitRepos, isSqlKind, testCred } from './creds.ts'
 import * as sms from './sms.ts'
+import * as debug from './debug.ts'
 import { cloneWorkspace, git, handBackDir, inspect, providerOf, remoteBranches, workspaceDir } from './git.ts'
 import { switchAndTell } from './branch.ts'
 import * as pipes from './pipelines.ts'
@@ -1025,6 +1026,9 @@ route('POST', '/api/messages/:id/action', async (c) => {
       try { releases.start(w, d.id, { by: '主人', note: String(card.data.title ?? '') || undefined, branch: w.branch }) } catch (e) { throw bad((e as Error).message) } // 员工这一轮在项目分支上干的活：发项目分支（冻结窗口里不让从卡片一点就发）
       result = `已开始发布到${d.name}，进度在「发布」里看`
     }
+  } else if (card.type === 'debug' && act.id === 'debug:stop') {
+    // 调试卡片「停止调试」：让这个员工马上放掉这台设备（排队的接着用），告诉它
+    result = debug.ownerQueue('stop', String(card.data.machine), String(card.data.device), String(card.data.emp))
   } else if (card.data.perm) {
     // 员工申请权限（request_permission）：点了就给 / 不给，告诉员工
     result = permissions.decide(card, act.id === 'allow', verified)
@@ -1865,7 +1869,15 @@ function cleanBuild(b: any, old?: build.BuildCfg): build.BuildCfg | undefined {
   }
   // 本地编在哪台：不选就用项目所在那台
   if (b.local?.server && get<Server>('servers', String(b.local.server))) out.local = { server: String(b.local.server) }
-  out.where = ['auto', 'local', 'pipeline'].includes(b.where) ? b.where : provider === 'local' ? 'local' : old?.where ?? 'auto'
+  out.where = ['auto', 'local', 'pipeline', 'debug'].includes(b.where) ? b.where : provider === 'local' ? 'local' : old?.where ?? 'auto'
+  // 在调试机上编（docs/调试机.md 5.7）
+  const dbg = b.debug !== undefined ? b.debug : old?.debug
+  if (dbg && typeof dbg === 'object') {
+    const tool = ['unity', 'cocos', 'gradle', 'xcode'].includes(dbg.tool) ? dbg.tool : undefined
+    if (tool) out.debug = { tool, machine: s(dbg.machine, 80), method: s(dbg.method, 200), buildOpts: s(dbg.buildOpts, 500), task: s(dbg.task, 80), dir: s(dbg.dir, 200), out: s(dbg.out, 200), timeoutMin: Math.max(5, Math.min(600, Math.round(Number(dbg.timeoutMin) || 90))),
+      scheme: s(dbg.scheme, 120), xcproject: s(dbg.xcproject, 200), configuration: s(dbg.configuration, 40), exportMethod: ['development', 'ad-hoc', 'app-store', 'enterprise'].includes(dbg.exportMethod) ? dbg.exportMethod : undefined, simulator: dbg.simulator ? true : undefined }
+  }
+  if (out.where === 'debug' && !out.debug) throw bad('在调试机上编要选用什么编：Unity / Cocos / gradle')
   if (out.where === 'pipeline' && provider === 'local') throw bad('「总是流水线」要先选一个打包工具（云效 / GitHub Actions）')
   return out
 }
@@ -2411,6 +2423,88 @@ route('POST', '/api/app/alarms/:id/ack', (c) => {
   hub.ackAlarm(Number(c.params.id), `${d?.name ?? '手机'}上点了「我知道了」`)
   return { ok: true }
 }, { auth: 'device' })
+// ---------- 调试机（docs/调试机.md 第五节）：Mac 端用设备令牌；主人在网页上看、插队、移出、让它停 ----------
+const debugDev = (c: Ctx) => { const d = get<Device>('devices', c.device!.id); if (!d) throw new HttpError(401, '这台没登记', 'DEVICE'); return d }
+route('POST', '/api/debug/hello', (c) => debug.hello(debugDev(c), c.body ?? {}), { auth: 'device' })
+route('GET', '/api/debug/poll', async (c) => { debugDev(c); return debug.poll(c.device!.id) }, { auth: 'device' })
+route('POST', '/api/debug/tasks/:id/result', (c) => {
+  if (!debug.result(c.device!.id, c.params.id, c.body ?? {})) throw new HttpError(404, '这个任务已经结束了（超时或被取消）', 'GONE')
+  return { ok: true }
+}, { auth: 'device', max: 16 * 1024 * 1024 })
+route('POST', '/api/debug/tasks/:id/log', (c) => {
+  if (!debug.log(c.device!.id, c.params.id, (c.raw ?? Buffer.alloc(0)).toString('utf8').slice(0, 64 * 1024))) throw new HttpError(404, '这个任务已经结束了', 'GONE')
+  return { ok: true }
+}, { auth: 'device', raw: true, max: 1024 * 1024 })
+route('PUT', '/api/debug/tasks/:id/file', (c) => {
+  const q = c.url.searchParams
+  try { return debug.putChunk(c.device!.id, c.params.id, String(q.get('name') ?? 'file'), Number(q.get('offset') ?? 0), Number(q.get('total') ?? 0), c.raw ?? Buffer.alloc(0)) } catch (e) { throw bad((e as Error).message) }
+}, { auth: 'device', raw: true, max: 9 * 1024 * 1024 })
+// Mac 下载员工给的包：支持 Range，断了接着下
+route('GET', '/api/debug/files/:id', (c) => {
+  const f = debug.fileOf(c.params.id)
+  if (!f || !fs.existsSync(f.path)) throw new HttpError(404, '文件没了')
+  const size = fs.statSync(f.path).size
+  const r = /^bytes=(\d+)-(\d*)$/.exec(String(c.req.headers.range ?? ''))
+  const start = r ? Math.min(Number(r[1]), size) : 0
+  const end = r && r[2] ? Math.min(Number(r[2]), size - 1) : size - 1
+  c.res.writeHead(r ? 206 : 200, { 'Content-Type': 'application/octet-stream', 'Content-Length': Math.max(0, end - start + 1), 'Accept-Ranges': 'bytes', ...(r ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}), 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` })
+  if (end >= start) fs.createReadStream(f.path, { start, end }).pipe(c.res)
+  else c.res.end()
+}, { auth: 'device' })
+// 编译时 Mac 拉代码：只在这个编译任务进行中给仓库账号（不存 Mac）
+route('GET', '/api/debug/tasks/:id/git-cred', (c) => {
+  const credId = debug.gitCredOf(c.device!.id, c.params.id)
+  const cr = credId ? get<Credential>('credentials', credId) : undefined
+  const pass = cr ? getSecret(cr.id) : undefined
+  if (!cr || !pass) throw new HttpError(404, '这个任务没有仓库账号（不是编译任务、已经结束，或者项目没配仓库令牌）', 'GONE')
+  audit({ via: '—', action: 'debug.gitcred', target: `${get<Device>('devices', c.device!.id)?.name ?? c.device!.id} · ${cr.name}`, level: '读', result: '成功', how: '调试机编译拉代码' })
+  return { username: cr.user || 'x-access-token', password: pass }
+}, { auth: 'device' })
+// TestFlight / 小程序上传要的凭证：只在这个任务进行中给（不存 Mac）
+route('GET', '/api/debug/tasks/:id/secret', (c) => {
+  const credId = debug.secretCredOf(c.device!.id, c.params.id)
+  const cr = credId ? get<Credential>('credentials', credId) : undefined
+  const raw = cr ? getSecret(cr.id) : undefined
+  if (!cr || !raw) throw new HttpError(404, '这个任务没有要用的凭证（已经结束了？）', 'GONE')
+  audit({ via: '—', action: 'debug.secret', target: `${get<Device>('devices', c.device!.id)?.name ?? c.device!.id} · ${cr.name}`, level: '读', result: '成功', how: '调试机任务要用' })
+  let v: any = raw
+  try { v = JSON.parse(raw) } catch { /* 单个值 */ }
+  // App Store Connect：{ p8, keyId, issuerId }；微信小程序：{ appid, uploadKey }
+  if (cr.kind === '微信小程序') return { kind: 'miniprogram', appid: cr.meta?.appid ?? '', uploadKey: typeof v === 'object' ? v.uploadKey ?? '' : '' }
+  if (typeof v === 'object' && v?.type === 'asc') return { kind: 'asc', p8: v.p8 ?? v.keystore ?? '', keyId: v.keyId ?? '', issuerId: v.issuerId ?? '' }
+  throw new HttpError(404, '这个凭证不是调试机任务能用的', 'GONE')
+}, { auth: 'device' })
+// 主人在网页 / 手机上看调试机上某台设备现在的画面（不用员工拿着）
+route('GET', '/api/debug/machines/:id/shot', async (c) => {
+  const m = debug.machine(c.params.id)
+  const dev = String(c.url.searchParams.get('device') ?? '')
+  if (!m || !m.online) throw bad('调试机不在线')
+  if (!m.allow.control) throw bad('Mac 上没打开「允许员工控制」，远程看不了画面')
+  if (!m.devices.some((d) => d.id === dev)) throw bad('没有这台设备')
+  const r = await debug.run(m.id, 'screenshot', { owner: true }, { device: dev, timeoutMs: 20_000 })
+  const img = r.images?.[0]
+  if (!r.ok || !img) throw bad(r.error ?? '没截到')
+  c.res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'X-Size': `${img.w ?? ''}x${img.h ?? ''}` })
+  c.res.end(Buffer.from(img.b64, 'base64'))
+})
+route('POST', '/api/debug/queue/:act', (c) => {
+  const act = c.params.act as 'front' | 'remove' | 'stop'
+  if (!['front', 'remove', 'stop'].includes(act)) throw bad('front / remove / stop')
+  return { ok: true, result: debug.ownerQueue(act, c.device!.id, String(c.body?.device ?? ''), String(c.body?.emp ?? '')) }
+}, { auth: 'device' })
+route('GET', '/api/app/avatar/:emp', (c) => {
+  const e = get<Employee>('employees', c.params.emp)
+  if (!e) throw new HttpError(404, '没有')
+  return { name: e.name, avatar: e.avatar, color: e.color, img: e.avatarImg ?? null }
+}, { auth: 'device' })
+// 网页 / 手机：看调试机、改排队的数字、插队 / 移出 / 让它停
+route('GET', '/api/debug', () => ({ machines: debug.listMachines(), queue: debug.queueView(), cfg: debug.config() }))
+route('PUT', '/api/debug/config', (c) => debug.setConfig(c.body ?? {}))
+route('POST', '/api/debug/machines/:id/queue/:act', (c) => {
+  const act = c.params.act as 'front' | 'remove' | 'stop'
+  if (!['front', 'remove', 'stop'].includes(act)) throw bad('front / remove / stop')
+  return { ok: true, result: debug.ownerQueue(act, c.params.id, String(c.body?.device ?? ''), String(c.body?.emp ?? '')) }
+})
 route('GET', '/api/app/list', () => all<Device>('devices').map(({ tokenHash: _t, ...d }) => d))
 route('DELETE', '/api/app/list/:id', (c) => {
   auth.endDeviceSessions(c.params.id)

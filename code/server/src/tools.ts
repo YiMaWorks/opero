@@ -7,7 +7,7 @@ import * as agents from './agents.ts'
 import { cfg } from './config.ts'
 import { all, db, del, get, kvGet, kvSet, put, uid } from './db.ts'
 import { emit } from './bus.ts'
-import { addMsg, audit, empSays, listAudit, patchSession, sessionFor, system, syncWaiting } from './chat.ts'
+import { addMsg, audit, empSays, getMsg, listAudit, patchMsg, patchSession, sessionFor, system, syncWaiting } from './chat.ts'
 import { CATASTROPHIC, DANGER, execOn, isReadOnly, writeWhy } from './ssh.ts'
 import { isReadSql, resultText, runQuery } from './dbconn.ts'
 import { git, syncWorkspace } from './git.ts'
@@ -27,6 +27,7 @@ import { buildScan } from './logscan.ts'
 import * as issues from './issues.ts'
 import * as trust from './trust.ts'
 import * as sms from './sms.ts'
+import * as debug from './debug.ts'
 import * as logwatch from './logwatch.ts'
 import * as derived from './derived.ts'
 import * as projconfig from './projconfig.ts'
@@ -47,7 +48,8 @@ import crypto from 'node:crypto'
 import { IMAGE_PROVIDERS, canDraw, generate, parseSize } from './imagegen.ts'
 
 type Run = { emp: string; sid: string; runId: string }
-export interface ToolResult { text: string; isError?: boolean }
+/** images：给 AI 看的图（调试机的截图），base64 + 类型；MCP 里变成 image 内容 */
+export interface ToolResult { text: string; isError?: boolean; images?: { data: string; mimeType: string }[] }
 
 const S = (props: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties: props, required })
 const str = (description: string) => ({ type: 'string', description })
@@ -73,6 +75,14 @@ export const TOOLS = [
   { name: 'log_scan', description: 'Analyse logs on a server without dumping them. mode: hist = matching lines per minute/10 min/hour (when did it start, is it still happening); first = first occurrences with following lines (stack traces); last = latest occurrences; top = error kinds and failing lines, counted (numbers/ids folded); grep = matching lines. Default pattern matches ERROR/Exception/FATAL/Traceback. Give neither file nor service to scan every log the owner registered on that server (list_servers shows them). Read-only.', inputSchema: S({ server: str('server name or id'), file: str('absolute log file path (may contain *)'), service: str('or a systemd service name (journalctl)'), mode: { type: 'string', enum: ['top', 'hist', 'first', 'last', 'grep'] }, grep: str('extended regex to match (optional)'), since_min: { type: 'integer', description: 'journalctl only: last N minutes (default 60)' }, bucket: { type: 'string', enum: ['1m', '10m', '1h'] }, limit: { type: 'integer' }, before: { type: 'integer' }, after: { type: 'integer' }, rotated: { type: 'boolean', description: 'also read rotated files (.1, .gz)' } }, ['server']) },
   { name: 'file_write', description: 'Write a file on one of the owner\'s servers (config files etc.). The old file is backed up next to it first (<path>.bak-<time>). Always needs the owner to approve a card. Use {{secret:<credential name>}} for passwords/keys — Opero fills them in, you never see them. For a project\'s .env / app config values use project_config instead (kept per environment, written on every release).', inputSchema: S({ server: str('server name or id'), path: str('absolute path'), content: str('full new content'), reason: str('one line: why') }, ['server', 'path', 'content', 'reason']) },
   { name: 'sms', description: 'Send SMS with an SMS credential the owner saved (凭证 → 短信: Aliyun SMS / Tencent Cloud SMS / AWS SNS). check = free: whether the signature and templates are approved, template text and variables, AWS sandbox status. send = really send (costs money, goes to real phones): the owner approves a card first; China providers send a template (template code / id + params: Aliyun {name: value}, Tencent ["value1", "value2"]), AWS sends text. For the project\'s own code use the credential in project config instead ({{secret:<name>}} = the AccessKey secret; AccessKey id, signature and templates are visible fields).', inputSchema: S({ action: { type: 'string', enum: ['check', 'send'] }, credential: str('SMS credential name'), to: str('send: phone numbers, comma separated (+country code for non-China numbers)'), template: str('send: template code / id (default: the first one)'), params: { description: 'send: template variables — object for Aliyun, array for Tencent' }, text: str('send: text (AWS only)'), reason: str('send: why (shown on the card)') }, ['action', 'credential']) },
+  { name: 'debug_status', description: 'Debug machines: the owner\'s Mac running the Opero desktop app, connected to Opero. Shows each machine (online / last seen, whether the owner allowed control), its devices (Android phones, emulators, Chrome / Safari) with screen size, who is using what and who is queued — and what you hold or wait for. Things a Linux server cannot do (real phones, emulators, Unity / Cocos games on a device, pages only reachable from the Mac) go through a debug machine.', inputSchema: S({}) },
+  { name: 'debug_use', description: 'Take a device on a debug machine before using it (debug_device / debug_browser also take a free one automatically). One employee per device (Chrome: one isolated window each). If it is busy you are queued and told your position right away — do not wait, do other work; Opero messages you when it is your turn (come within a few minutes or it goes to the next). A device you do not touch for a few minutes is released automatically. An emulator that is off is started for you.', inputSchema: S({ device: str('device name or id (debug_status); empty = any free one of that kind'), kind: { type: 'string', enum: ['android', 'chrome', 'safari'], description: 'kind when no device given (default android)' }, task: str('what you are testing, a few words (shown to the owner and to whoever queues behind you)'), machine: str('debug machine name (only if there are several)') }, ['task']) },
+  { name: 'debug_release', description: 'Give back a debug device when you are done (the next one in the queue gets it). No device = everything you hold.', inputSchema: S({ device: str('device name or id') }) },
+  { name: 'debug_device', description: 'Drive an Android phone / emulator or an iPhone / iOS simulator (platform: ios) on a debug machine. Coordinates are in the device\'s real pixels (debug_status shows w × h; screenshots say it too). After tap / swipe / longpress / text / key a screenshot comes back automatically. Games (Unity / Cocos) draw everything themselves: use screenshot + tap by coordinates; ui only helps normal apps. Actions: install (path = an apk / ipa / zipped .app in your work dir, package = "android:test" / "ios:test" slot of your project, or built: true = what this debug machine last built for your project — no download), launch / stop / clear / uninstall (package name; on iOS the bundle id), screenshot, tap {x,y}, swipe {x1,y1,x2,y2,ms}, longpress {x,y,ms}, text {text}, key {key: back|home|enter|recents}, ui (element tree), logs {package, since seconds, grep} — includes the app\'s crash, Unity and Cocos logs, perf {package} (fps / memory / CPU), record {sec ≤ 30} (video to the owner), emulator_start / emulator_stop.', inputSchema: S({ action: { type: 'string', enum: ['install', 'launch', 'stop', 'clear', 'uninstall', 'screenshot', 'tap', 'swipe', 'longpress', 'text', 'key', 'ui', 'logs', 'perf', 'record', 'emulator_start', 'emulator_stop'] }, device: str('device name or id (default: the one you hold / a free Android)'), platform: { type: 'string', enum: ['android', 'ios'], description: 'default android; ios = iPhone / iOS simulator' }, path: str('install: apk path in your work dir'), built: { type: 'boolean', description: 'install: the package this debug machine last built for your project' }, package: str('install: "android:test" style slot of your project; launch / stop / logs / perf: the app package name, e.g. com.demo.game'), x: { type: 'number' }, y: { type: 'number' }, x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' }, ms: { type: 'number' }, text: str('text to type'), key: { type: 'string', enum: ['back', 'home', 'enter', 'recents'] }, since: { type: 'number', description: 'logs: last N seconds (default 120)' }, grep: str('logs: only lines containing this'), sec: { type: 'number' }, task: str('what you are testing (only needed the first time)') }, ['action']) },
+  { name: 'debug_browser', description: 'A browser on a debug machine — for pages only the Mac can reach (its own / LAN dev servers, an intranet over the owner\'s VPN) or Safari. Ordinary web testing you can do on your Linux server with a headless browser; do not use this for that. Chrome: you get your own isolated window (not the owner\'s profile). Actions: open {url, width, height, mobile}, click {selector | x,y}, type {selector, text}, scroll {dy: pixels, + down / − up, default 600; x,y = where the mouse is, optional}, eval {js} (read values only), console (errors since open), network (failed requests), screenshot, close. Screenshots come back after open / click / type / scroll.', inputSchema: S({ action: { type: 'string', enum: ['open', 'click', 'type', 'scroll', 'eval', 'console', 'network', 'screenshot', 'close'] }, browser: { type: 'string', enum: ['chrome', 'safari'], description: 'default chrome' }, url: str('open'), width: { type: 'number' }, height: { type: 'number' }, mobile: { type: 'boolean' }, selector: str('CSS selector'), x: { type: 'number' }, y: { type: 'number' }, dy: { type: 'number', description: 'scroll: pixels, + down / − up (default 600)' }, text: str('type'), js: str('eval'), task: str('what you are testing (only needed the first time)') }, ['action']) },
+  { name: 'debug_testflight', description: 'Upload an iOS build to TestFlight from a debug machine (needs an "App Store Connect API Key" credential the owner saved under signing certificates and gave you). built: true = the ipa this debug machine last built for your project (build component where=debug, debug.tool=xcode, exportMethod app-store); or path = an ipa in your work dir. The owner approves a card first (it goes to Apple). Returns the upload result; processing on Apple\'s side takes a while.', inputSchema: S({ credential: str('App Store Connect API Key credential name'), built: { type: 'boolean' }, path: str('ipa path in your work dir'), note: str('what this build is (shown on the card)') }, ['credential']) },
+  { name: 'debug_miniprogram', description: 'WeChat mini program on a debug machine (WeChat DevTools / miniprogram-ci only run on Mac / Windows): the Mac fetches your project at a commit and runs it. preview = QR code to scan on a phone (sent to the owner\'s chat too); upload = upload as a development version (version + desc; the owner approves a card first; submitting for review stays in the WeChat backend); test = run the project\'s automated tests (miniprogram-automator) and return the output. credential = the WeChat mini program credential (AppID; upload uses its code upload key).', inputSchema: S({ action: { type: 'string', enum: ['preview', 'upload', 'test'] }, credential: str('WeChat mini program credential name'), dir: str('mini program folder in the repo (where project.config.json is; default repo root)'), commit: str('commit / branch (default: your project branch)'), version: str('upload: version, e.g. 1.2.3'), desc: str('upload: what changed'), cmd: str('test: command to run in dir (default npm test)') }, ['action', 'credential']) },
+  { name: 'debug_hw', description: 'Hardware plugged into a debug machine (ESP32 boards, serial devices, Bluetooth). ports = list serial ports; flash = write firmware with esptool (built: true = what this machine last built for your project, or path = a .bin in your work dir; chip, baud, offset default 0x0 for a merged image); monitor = read the serial port for sec seconds (≤ 60; reset: true resets the board first) and return the output; ble_scan = scan Bluetooth LE devices for sec seconds. A port is used by one employee at a time (same queue rules as phones).', inputSchema: S({ action: { type: 'string', enum: ['ports', 'flash', 'monitor', 'ble_scan'] }, port: str('serial port, e.g. /dev/cu.usbserial-0001 (default: the only one)'), baud: { type: 'number', description: 'default 115200 (flash: 460800)' }, chip: str('flash: esp32 / esp32s3 / esp32c3… (default auto)'), offset: str('flash: default 0x0'), built: { type: 'boolean' }, path: str('flash: .bin in your work dir'), sec: { type: 'number' }, reset: { type: 'boolean' }, grep: str('monitor: only lines containing this'), task: str('what you are testing (only needed the first time)') }, ['action']) },
   { name: 'less_confirm', description: 'Fewer confirmations for you (shown to the owner as a switch in your profile): status = whether it is on and which kinds the owner already let through; on = turn it on (review mode becomes auto: dev / test changes run directly; production confirm cards get a button "agree, don\'t ask again for 2 hours for the same kind" — same server, same database, same release target). Turning it on loosens safety, so the owner approves a card in person: just call it when the owner asks, never tell the owner to change it in the web page. off = turn it off and drop all let-throughs; revoke = drop one (key from status) or all. Obviously dangerous things (drop table, force push, deleting shallow dirs…) and loosening security still ask every time.', inputSchema: S({ action: { type: 'string', enum: ['status', 'on', 'off', 'revoke'] }, key: str('revoke: which kind (key from status); empty = all') }, ['action']) },
   { name: 'my_permissions', description: 'See every permission in Opero and whether you have it: all credentials (name, group, kind, environment, scope — never values) marked granted / not-granted / owner-only, the domains whose DNS you may change, and your review mode. Knowing is not having: to use one you do not have, call request_permission.', inputSchema: S({}) },
   { name: 'request_permission', description: 'Ask the owner for a permission you do not have yet (see my_permissions): kind credential (an existing credential, by name) or domain (change that domain\'s DNS). Posts a card the owner approves with one tap; it never expires. Does NOT wait: keep doing work that does not need it; when the owner decides, Opero tells you in the chat. For a brand-new credential that does not exist yet use request_credential.', inputSchema: S({ kind: { type: 'string', enum: ['credential', 'domain'] }, name: str('credential name or domain'), why: str('what you need it for (shown to the owner)') }, ['kind', 'name', 'why']) },
@@ -119,7 +129,7 @@ export const TOOLS = [
   { name: 'release_list', description: 'List the release targets of the workspaces (name, servers, whether build/sign/health check is set, your release permission auto/ask/off) and their latest releases.', inputSchema: S({ workspace: str('workspace name or id (optional)') }) },
   { name: 'release_publish', description: 'Release a workspace to one of its targets: Say which branch (required): Opero takes its latest remote commit, builds / signs if configured, — or use from to ship the exact package another target (e.g. uat) already released, without rebuilding (what production should get after testing); deploys, health-checks, and rolls back automatically on failure. Push your code first. Permission per target: auto = goes right away, ask = the owner approves a card, off = refused. Inside a freeze window the owner must approve in person. Returns right away; progress shows as a card. If an auto release fails you get the reason back to fix it.', inputSchema: S({ workspace: str('workspace name or id (default: yours)'), target: str('release target name'), note: str('what is in this release'), reason: str('one line: why now'), branch: str('branch to build from (required unless from). Targets may limit branches; release_list shows them'), from: str('ship the package of an earlier successful release instead of building: a release id, or a target name = that target\'s current online version') }, ['target', 'reason']) },
   { name: 'build_info', description: 'Show how a project is built. A project can have several build components (e.g. web, Android, backend), each with its own template, command, where it builds and pipeline; release targets pick which component they ship. Per component: template (node/go/android/spring/custom), where it builds (auto = local server if it has enough resources, else the pipeline; local; pipeline), pipeline tool (Codeup Yunxiao Flow / GitHub Actions) and whether the pipeline exists, the build script contract (put release files in out/; Opero adds SHA256SUMS/VERSION/COMMIT; a deploy.sh inside the package installs it with OPERO_DIR = deploy dir), the last test build and the generated build script. Read this before changing anything.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (default: all components)') }) },
-  { name: 'build_set', description: 'Add or change a build component of a project (a project can have several: web, Android, backend…). component = the one to change; a new name adds a new component; remove: true deletes it (not while a release target ships it). Only pass what you want to change. where: auto (default, recommended) / local / pipeline. kind: node / go / android / spring / custom (custom needs cmd: a command run at the repo root that puts the release files into out/, e.g. "bash deploy/build.sh"). Then call build_generate to (re)create the pipeline and build_try to test.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)'), name: str('rename the component (optional)'), remove: { type: 'boolean', description: 'delete this component' }, kind: { type: 'string', enum: ['node', 'go', 'android', 'spring', 'custom'] }, where: { type: 'string', enum: ['auto', 'local', 'pipeline'] }, cmd: str('custom: build command'), subdir: str('code subdir (optional)'), versionFile: str('file with the version (optional)'), service: str('node/go: systemd service to restart after deploy (optional)'), provider: { type: 'string', enum: ['yunxiao', 'github', 'gitlab', 'jenkins', 'local'], description: 'pipeline tool (local = no pipeline). yunxiao needs a Codeup credential with pipeline permission, jenkins a Jenkins credential' }, credential: str('yunxiao / jenkins: credential name to use (setup_info lists them)'), job: str('jenkins: job name (default opero-<project>-<component>)') , connection: str('Yunxiao only: which Codeup service connection the pipeline uses (id or name; "" = auto: the token owner\'s first, then each in turn). Set it when build_generate says the service connection is not usable')}) },
+  { name: 'build_set', description: 'Add or change a build component of a project (a project can have several: web, Android, backend…). component = the one to change; a new name adds a new component; remove: true deletes it (not while a release target ships it). Only pass what you want to change. where: auto (default, recommended) / local / pipeline / debug (build on the owner\'s Mac debug machine — for Unity / Cocos games and Apple apps the server cannot build; needs debug.tool, Unity also debug.method). kind: node / go / android / spring / custom (custom needs cmd: a command run at the repo root that puts the release files into out/, e.g. "bash deploy/build.sh"). Then call build_generate to (re)create the pipeline and build_try to test.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)'), name: str('rename the component (optional)'), remove: { type: 'boolean', description: 'delete this component' }, kind: { type: 'string', enum: ['node', 'go', 'android', 'spring', 'custom'] }, where: { type: 'string', enum: ['auto', 'local', 'pipeline', 'debug'] }, debug: { type: 'object', description: 'where=debug: { tool: unity | cocos | gradle | xcode, method (Unity: static Editor build method, e.g. BuildScript.BuildAndroid), buildOpts (Cocos --build options, e.g. "platform=android;debug=true"), task / dir (gradle), out (artifact glob, default **/*.apk), timeoutMin (default 90), machine (debug machine name, default the one online); xcode: scheme (required), xcproject (.xcodeproj / .xcworkspace path, default auto), configuration (Debug / Release), exportMethod (development / ad-hoc / app-store), simulator (true = build an unsigned .app for the iOS simulator) }', properties: { tool: { type: 'string', enum: ['unity', 'cocos', 'gradle', 'xcode'] }, method: { type: 'string' }, buildOpts: { type: 'string' }, task: { type: 'string' }, dir: { type: 'string' }, out: { type: 'string' }, timeoutMin: { type: 'number' }, machine: { type: 'string' }, scheme: { type: 'string' }, xcproject: { type: 'string' }, configuration: { type: 'string' }, exportMethod: { type: 'string', enum: ['development', 'ad-hoc', 'app-store', 'enterprise'] }, simulator: { type: 'boolean' } } }, cmd: str('custom: build command'), subdir: str('code subdir (optional)'), versionFile: str('file with the version (optional)'), service: str('node/go: systemd service to restart after deploy (optional)'), provider: { type: 'string', enum: ['yunxiao', 'github', 'gitlab', 'jenkins', 'local'], description: 'pipeline tool (local = no pipeline). yunxiao needs a Codeup credential with pipeline permission, jenkins a Jenkins credential' }, credential: str('yunxiao / jenkins: credential name to use (setup_info lists them)'), job: str('jenkins: job name (default opero-<project>-<component>)') , connection: str('Yunxiao only: which Codeup service connection the pipeline uses (id or name; "" = auto: the token owner\'s first, then each in turn). Set it when build_generate says the service connection is not usable')}) },
   { name: 'build_generate', description: 'Create or update the pipeline of a build component on its pipeline tool (Codeup Yunxiao Flow: created with the owner\'s Codeup token; GitHub Actions: commits .github/workflows/opero-build-<component>.yml; GitLab: one job per component in .opero/gitlab-ci.yml; Jenkins: job opero-<project>-<component>). Safe to run again after changing settings. Push your build script changes first.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)') }) },
   { name: 'build_try', description: 'Test-build a build component from the latest pushed commit (build only, nothing is deployed). Decides local vs pipeline like a real release. Different components can build at the same time. Returns right away; poll build_status. Fix the build script / settings from the log until it passes.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)') }) },
   { name: 'build_status', description: 'Show the current / last test build of a build component: status, where it ran, output files, and the log.', inputSchema: S({ workspace: str('project name or id (default: your project)'), component: str('build component name or id, e.g. 网页 / 安卓 (needed when the project has more than one)') }) },
@@ -176,6 +186,14 @@ async function callTool0(run: Run, name: string, args: any): Promise<ToolResult>
       return ok(a ? 'approved' : 'denied')
     }
     case 'less_confirm': return lessConfirm(run, emp, args)
+    case 'debug_status': return debugStatus(emp)
+    case 'debug_use': return debugUse(emp, args)
+    case 'debug_release': return debugRelease(emp, args)
+    case 'debug_device': return debugDevice(emp, args)
+    case 'debug_browser': return debugBrowser(emp, args)
+    case 'debug_testflight': return debugTestflight(run, emp, args)
+    case 'debug_miniprogram': return debugMiniprogram(run, emp, args)
+    case 'debug_hw': return debugHw(emp, args)
     case 'sms': return smsTool(run, emp, args)
     case 'my_permissions': return ok(JSON.stringify(permissions.catalog(emp), null, 1))
     case 'request_permission': {
@@ -1086,6 +1104,14 @@ async function buildTool(name: string, emp: Employee, a: any): Promise<ToolResul
     const next: build.BuildComp = { ...(b ?? { id: build.newBuildId(w, compName), name: compName, kind: 'custom', provider: 'local', where: 'auto' }), name: compName }
     if (a.kind) next.kind = a.kind
     if (a.where) next.where = a.where
+    if (a.debug && typeof a.debug === 'object') {
+      const t = ['unity', 'cocos', 'gradle', 'xcode'].includes(a.debug.tool) ? a.debug.tool : next.debug?.tool
+      if (!t) return fail('debug.tool：unity / cocos / gradle / xcode')
+      next.debug = { ...next.debug, tool: t, ...Object.fromEntries(['machine', 'method', 'buildOpts', 'task', 'dir', 'out', 'scheme', 'xcproject', 'configuration', 'exportMethod'].filter((k) => a.debug[k] !== undefined).map((k) => [k, s(a.debug[k], 500)])), ...(a.debug.timeoutMin ? { timeoutMin: Math.max(5, Math.min(600, Math.round(Number(a.debug.timeoutMin)))) } : {}), ...(a.debug.simulator !== undefined ? { simulator: !!a.debug.simulator || undefined } : {}) }
+    }
+    if (next.where === 'debug' && !next.debug?.tool) return fail('where=debug 要给 debug.tool（unity / cocos / gradle / xcode）')
+    if (next.where === 'debug' && next.debug?.tool === 'xcode' && !next.debug.scheme) return fail('Xcode 要给 debug.scheme')
+    if (next.where === 'debug' && next.debug?.tool === 'unity' && !next.debug.method) return fail('Unity 要给 debug.method（项目里的 Editor 编译方法，比如 BuildScript.BuildAndroid；没有就先写一个进项目）')
     if (a.cmd !== undefined) next.cmd = s(a.cmd, 8000)
     if (a.subdir !== undefined) next.subdir = s(a.subdir, 100)
     if (a.versionFile !== undefined) next.versionFile = s(a.versionFile)
@@ -1815,6 +1841,227 @@ async function smsTool(run: Run, emp: Employee, a: { action?: string; credential
     audit({ via: emp.name, action: 'sms.send', target: `${c.name} · ${to.join(',').slice(0, 60)}`, level: '写', result: r.ok ? '成功' : '失败', how: '主人同意后发' })
     return r.ok ? ok(r.msg) : fail(r.msg)
   } catch (e) { return fail((e as Error).message) }
+}
+
+// ---------- 调试机（debug.ts，docs/调试机.md） ----------
+debug.hooks.tell = (empId, text) => { void runner.send(empId, text).catch(() => {}) }
+function debugStatus(emp: Employee): ToolResult {
+  const ms = debug.listMachines()
+  if (!ms.length) return ok('还没有调试机：主人在 Mac 上装好 Opero 桌面端、登录后就有了（docs/调试机.md）')
+  const q = debug.queueView()
+  return ok(JSON.stringify(ms.map((m) => ({
+    machine: m.name, online: m.online, lastSeen: m.online ? undefined : debug.ago(m.seen), allowControl: m.allow.control, allowBuild: m.allow.build, ownerUsingIt: m.ownerBusy || undefined,
+    // Mac 上装了哪些（没装的要用到时跟主人说）：Unity / Cocos 版本、Xcode、idb（iOS 点击）、微信开发者工具、esptool
+    tools: m.env, missing: ([['idb', 'idb（iOS 的点击、输入要它：brew install idb-companion && pip3 install fb-idb）'], ['wechatDevtools', '微信开发者工具（小程序预览 / 上传 / 测试要它，并在设置里打开服务端口）'], ['esptool', 'esptool（ESP32 烧固件要它：pip3 install esptool）']] as const).filter(([k]) => m.env?.[k] === false).map(([, v]) => v),
+    devices: m.devices.map((d) => {
+      const r = q.find((x) => x.machine === m.id && x.device === d.id)
+      return { device: d.name, id: d.id, kind: d.kind, size: d.w && d.h ? `${d.w}×${d.h}` : undefined, os: d.os, state: d.state, usedBy: r?.users.map((u) => u.emp === emp.id ? '你' : `${u.name}（${u.task}）`), queue: r?.waiting.map((w) => w.emp === emp.id ? '你' : w.name), offeredTo: r?.offer ? (r.offer.emp === emp.id ? '你（快来接）' : r.offer.emp) : undefined }
+    }),
+  })), null, 1))
+}
+/** 拿到一台（拿着的就用它；没拿着就要一台空的，忙就排队回位置） */
+async function debugTake(emp: Employee, a: { device?: string; kind?: string; task?: string; machine?: string }): Promise<{ m: debug.Machine; d: debug.DebugDevice } | ToolResult> {
+  // 手里拿着的：指定了设备就要是那台；没指定就要种类对得上（拿着 iPhone 再烧 ESP32，不能拿 iPhone 去烧）
+  const kindOf = (x: { machine: string; device: string }) => debug.machine(x.machine)?.devices.find((d) => d.id === x.device)
+  const held = debug.usedBy(emp.id).find((x) => (a.device ? x.device === a.device || kindOf(x)?.name === a.device : debug.kindOk(kindOf(x)?.kind ?? '', a.kind ?? 'android')))
+  const want = held ? { machine: held.machine, device: held.device } : { machine: a.machine, device: a.device, kind: a.kind ?? 'android' }
+  const r = debug.use(emp, { ...want, task: a.task })
+  if (!r.ok) return fail(r.error)
+  // 模拟器还关着：先开（大约半分钟）
+  if (r.device.kind === 'android-emulator' && r.device.state === 'off') {
+    const s = await debug.run(r.machine.id, 'emulator.start', { avd: r.device.id.replace(/^avd:/, '') }, { device: r.device.id, emp, timeoutMs: 240_000 })
+    if (!s.ok) { debug.release(r.machine.id, r.device.id, emp.id, '模拟器没开起来'); return fail(`模拟器没开起来：${s.error ?? ''}`) }
+  }
+  return { m: r.machine, d: r.device }
+}
+async function debugUse(emp: Employee, a: any): Promise<ToolResult> {
+  const t = await debugTake(emp, { device: a.device, kind: a.kind, task: a.task, machine: a.machine })
+  if ('text' in t) return t
+  return ok(`给你了：「${t.m.name}」上的「${t.d.name}」${t.d.w && t.d.h ? `（${t.d.w}×${t.d.h}，坐标按这个）` : ''}。${t.d.kind.startsWith('android') ? '接着 debug_device（install / launch / screenshot / tap…）' : '接着 debug_browser'}；用完 debug_release，${debug.config().idleMin} 分钟不动也会自动让出`)
+}
+function debugRelease(emp: Employee, a: any): ToolResult {
+  const mine = debug.usedBy(emp.id).filter((x) => !a.device || x.device === a.device || debug.machine(x.machine)?.devices.find((d) => d.id === x.device)?.name === a.device)
+  if (!mine.length) return ok('你没拿着调试机的设备')
+  for (const x of mine) debug.release(x.machine, x.device, emp.id, '用完了')
+  return ok(`放掉了 ${mine.length} 台，排队的接着用`)
+}
+const DEV_OPS: Record<string, string> = { install: 'install', launch: 'launch', stop: 'stop', clear: 'clear', uninstall: 'uninstall', screenshot: 'screenshot', tap: 'tap', swipe: 'swipe', longpress: 'longpress', text: 'text', key: 'key', ui: 'ui', logs: 'logs', perf: 'perf', record: 'record', emulator_start: 'emulator.start', emulator_stop: 'emulator.stop' }
+const LABEL: Record<string, (a: any) => string> = {
+  install: () => '装好', launch: (a) => `启动 ${a.package ?? ''}`, stop: () => '停掉应用', clear: () => '清数据', uninstall: () => '卸载', screenshot: () => '截屏',
+  tap: (a) => `点 (${a.x}, ${a.y})`, swipe: (a) => `滑动 (${a.x1},${a.y1})→(${a.x2},${a.y2})`, longpress: (a) => `长按 (${a.x}, ${a.y})`, text: (a) => `输入「${String(a.text ?? '').slice(0, 12)}」`,
+  key: (a) => ({ back: '返回', home: '主页', enter: '回车', recents: '最近任务' } as Record<string, string>)[a.key] ?? a.key, ui: () => '读界面', logs: () => '抓日志', perf: () => '看性能', record: (a) => `录屏 ${a.sec ?? 10} 秒`,
+  flash: () => '烧固件', monitor: (a) => `读串口 ${a.sec ?? 10} 秒`, emulator_start: () => '开模拟器', emulator_stop: () => '关模拟器', open: (a) => `打开 ${String(a.url ?? '').slice(0, 40)}`, click: (a) => (a.selector ? `点 ${a.selector}` : `点 (${a.x}, ${a.y})`), type: (a) => `输入「${String(a.text ?? '').slice(0, 12)}」`, scroll: () => '滚动', eval: () => '读页面', console: () => '看控制台', network: () => '看请求', close: () => '关窗口',
+}
+async function debugDevice(emp: Employee, a: any): Promise<ToolResult> {
+  const op = DEV_OPS[String(a.action ?? '')]
+  if (!op) return fail('action 不对（看工具说明）')
+  const need = (...ks: string[]) => ks.filter((k) => a[k] === undefined || a[k] === '')
+  const miss = ({ tap: ['x', 'y'], longpress: ['x', 'y'], swipe: ['x1', 'y1', 'x2', 'y2'], text: ['text'], key: ['key'], launch: ['package'], stop: ['package'], clear: ['package'], uninstall: ['package'] } as Record<string, string[]>)[a.action]
+  if (miss && need(...miss).length) return fail(`${a.action} 要给 ${need(...miss).join('、')}`)
+  const ios = a.platform === 'ios'
+  if (ios && a.action === 'key' && !['home', 'enter'].includes(String(a.key))) return fail('iPhone 没有返回键 / 最近任务键：用 swipe 代替（从屏幕左边缘往右滑 = 返回）')
+  if (ios && ['clear', 'ui', 'perf', 'emulator_start', 'emulator_stop'].includes(a.action)) return fail(`iPhone 上还没有 ${a.action}（第二期先做装包、启动、截屏、点击、日志、录屏）`)
+  const t = await debugTake(emp, { device: a.device, kind: ios ? 'ios' : 'android', task: a.task })
+  if ('text' in t) return t
+  const args: Record<string, unknown> = {}
+  for (const k of ['x', 'y', 'x1', 'y1', 'x2', 'y2', 'ms', 'text', 'key', 'since', 'grep', 'sec', 'package']) if (a[k] !== undefined) args[k] = a[k]
+  if (a.action === 'install') {
+    // 包：员工工作目录里的 apk，或者项目「安装包」里那一格
+    let src: string | undefined
+    let name = 'app.apk'
+    if (a.built) {
+      const b = debug.builtOf(t.m.id, emp.workspace)
+      const f = b?.files.find((x) => (ios ? /\.(ipa|app\.zip|app)$/i : /\.(apk|aab)$/i).test(x.name)) ?? b?.files[0]
+      if (!f) return fail('这台调试机还没给你的项目编过包（build_try 在调试机上编一次）')
+      args.fileId = f.fileId; args.replace = true; delete args.package
+      name = f.name
+    } else if (a.package && /^\w+:\w+$/.test(String(a.package))) {
+      const [pf, ch] = String(a.package).split(':')
+      const x = packages.list(emp.workspace).find((p) => p.platform === pf && p.channel === ch)
+      if (!x) return fail(`项目「安装包」里没有 ${a.package}（package_list 看）`)
+      src = packages.fileOf(x); name = x.file
+    } else if (a.path) {
+      try { const got = await packages.pullFromHost(runner.hostOf(emp), path.posix.resolve(String(a.path)), 2 * 1024 ** 3); src = got.tmp; name = path.basename(String(a.path)) } catch (e) { return fail(`读不到这个包：${(e as Error).message}`) }
+    } else return fail('install 要给 path（工作目录里的 apk）或 package（比如 android:test）')
+    if (!a.built) { args.fileId = debug.offerFile(src!, name); args.replace = true; delete args.package }
+  }
+  const timeoutMs = ({ install: 900_000, 'emulator.start': 240_000, record: 90_000 } as Record<string, number>)[op] ?? 60_000
+  debug.touch(t.m.id, t.d.id, emp.id)
+  const r = await debug.run(t.m.id, op, args, { device: t.d.id, emp, timeoutMs })
+  debug.touch(t.m.id, t.d.id, emp.id)
+  return debugReply(emp, t.m, t.d, a.action, a, r)
+}
+async function debugBrowser(emp: Employee, a: any): Promise<ToolResult> {
+  const act = String(a.action ?? '')
+  if (!['open', 'click', 'type', 'scroll', 'eval', 'console', 'network', 'screenshot', 'close'].includes(act)) return fail('action 不对（看工具说明）')
+  if (act === 'open' && !/^https?:\/\//.test(String(a.url ?? ''))) return fail('open 要给 http(s) 地址')
+  const kind = a.browser === 'safari' ? 'safari' : 'chrome'
+  const t = await debugTake(emp, { device: `browser:${kind}`, kind, task: a.task })
+  if ('text' in t) return t
+  const args: Record<string, unknown> = {}
+  for (const k of ['url', 'width', 'height', 'mobile', 'selector', 'x', 'y', 'dy', 'text', 'js']) if (a[k] !== undefined) args[k] = a[k]
+  debug.touch(t.m.id, t.d.id, emp.id)
+  const r = await debug.run(t.m.id, `browser.${act}`, args, { device: t.d.id, emp, timeoutMs: 60_000 })
+  if (act === 'close') debug.release(t.m.id, t.d.id, emp.id, '关了窗口')
+  return debugReply(emp, t.m, t.d, act, a, r)
+}
+/** 员工工作目录里的文件 / 这台最近编出来的包 → 给 Mac 的 fileId */
+async function debugFileArg(emp: Employee, m: debug.Machine, a: { built?: boolean; path?: string }, re: RegExp, what: string): Promise<string | ToolResult> {
+  if (a.built) {
+    const b = debug.builtOf(m.id, emp.workspace)
+    const f = b?.files.find((x) => re.test(x.name))
+    if (!f) return fail(`这台调试机还没给你的项目编过${what}（build_try 在调试机上编一次）`)
+    return f.fileId
+  }
+  if (!a.path) return fail(`给 built: true（这台刚编的${what}）或 path（工作目录里的文件）`)
+  try { const got = await packages.pullFromHost(runner.hostOf(emp), path.posix.resolve(String(a.path)), 2 * 1024 ** 3); return debug.offerFile(got.tmp, path.basename(String(a.path))) } catch (e) { return fail(`读不到这个文件：${(e as Error).message}`) }
+}
+async function debugTestflight(run: Run, emp: Employee, a: any): Promise<ToolResult> {
+  const c = findCred(a.credential)
+  if (!c || c.group !== '签名证书' || certType(c.id) !== 'asc') return fail('要一个「App Store Connect API Key」凭证（签名证书里；没有就 request_credential group=签名证书 kind=App Store Connect API Key）')
+  const blocked = credBlock(emp, c.id, '传 TestFlight'); if (blocked) return fail(blocked)
+  let m: debug.Machine
+  try { m = debug.buildMachine() } catch (e) { return fail((e as Error).message) }
+  const fileId = await debugFileArg(emp, m, a, /\.ipa$/i, ' ipa')
+  if (typeof fileId !== 'string') return fileId
+  const yes = await confirmCard(run, emp, { title: `把 iOS 包传到 TestFlight`, detail: `${a.note ? `${a.note}\n` : ''}用「${c.name}」，在调试机「${m.name}」上传`, why: '传给苹果，测试员会收到新版本', scope: { key: `tf:${c.id}`, label: `用「${c.name}」传 TestFlight` } })
+  if (!yes) return fail('主人没同意')
+  const r = await debug.run(m.id, 'testflight.upload', { fileId }, { emp, secretCred: c.id, timeoutMs: 40 * 60_000 })
+  audit({ via: emp.name, action: 'debug.testflight', target: `${m.name} · ${c.name}`, level: '写', result: r.ok ? '成功' : '失败', how: '主人同意后传' })
+  return r.ok ? ok(`${r.text ?? '传好了'}（苹果那边处理要一会儿，好了 TestFlight 里就有）`) : fail(r.error ?? '没传上去')
+}
+async function debugMiniprogram(run: Run, emp: Employee, a: any): Promise<ToolResult> {
+  const act = String(a.action ?? '')
+  if (!['preview', 'upload', 'test'].includes(act)) return fail('action：preview / upload / test')
+  const c = findCred(a.credential)
+  if (!c || c.kind !== '微信小程序') return fail('要一个「微信小程序」凭证（凭证 → 其它 → 微信小程序；有 AppID，上传还要代码上传密钥）')
+  const blocked = credBlock(emp, c.id, '小程序'); if (blocked) return fail(blocked)
+  const w = emp.workspace ? get<Workspace>('workspaces', emp.workspace) : undefined
+  if (!w?.repo) return fail('你的项目没有仓库地址，调试机拉不了代码')
+  if (act === 'upload' && !/^\d+\.\d+\.\d+$/.test(String(a.version ?? ''))) return fail('upload 要给 version（比如 1.2.3）')
+  let m: debug.Machine
+  try { m = debug.buildMachine() } catch (e) { return fail((e as Error).message) }
+  if (act === 'upload') {
+    const yes = await confirmCard(run, emp, { title: `上传小程序 ${a.version}（开发版）`, detail: `${c.name}（${c.meta?.appid ?? ''}）\n${a.desc ?? ''}`, why: '传到微信后台成为开发版，提审、发布还在微信后台点', scope: { key: `mp:${c.id}`, label: `上传小程序「${c.name}」` } })
+    if (!yes) return fail('主人没同意')
+  }
+  const args = { action: act, repo: w.repo, commit: String(a.commit || w.branch), project: w.id, projectName: w.name, appid: c.meta?.appid ?? '', ...(a.dir ? { dir: String(a.dir) } : {}), ...(a.version ? { version: String(a.version) } : {}), ...(a.desc ? { desc: String(a.desc).slice(0, 500) } : {}), ...(a.cmd ? { cmd: String(a.cmd).slice(0, 500) } : {}) }
+  let buf = ''
+  // 小程序单独一条队（不跟编译抢；和 Mac 端一致）
+  const r = await debug.buildQueued(`${m.id}|mp`, () => {}, () => debug.run(m.id, `miniprogram.${act}`, args, { emp, gitCred: w.credential, secretCred: c.id, timeoutMs: 30 * 60_000, onLog: (t) => { buf = (buf + t).slice(-8000) } }))
+  audit({ via: emp.name, action: `debug.miniprogram.${act}`, target: `${m.name} · ${c.name}`, level: act === 'upload' ? '写' : '读', result: r.ok ? '成功' : '失败', how: act === 'upload' ? `主人同意后上传 ${a.version}` : act })
+  if (!r.ok) return fail(`${r.error ?? '没做成'}${buf ? `\n${buf.trim().split('\n').slice(-20).join('\n')}` : ''}`)
+  // 预览二维码：也发到聊天里给主人扫
+  const qr = r.images?.[0]
+  if (qr) {
+    const id = uid('f')
+    try { fs.writeFileSync(path.join(cfg.data, 'files', id), Buffer.from(qr.b64, 'base64')); empSays(emp.id, { kind: 'file', file: { name: '小程序预览.png', size: fmtSize(Math.round(qr.b64.length * 0.75)), ext: 'PNG', image: true, url: `api/files/${id}?name=${encodeURIComponent('小程序预览.png')}` } }, '[图片] 小程序预览码') } catch { /* 存不下就只给员工 */ }
+  }
+  return { text: `${r.text ?? '好了'}${qr ? '\n（预览码已经发到聊天，主人用微信扫）' : ''}${act === 'test' && buf ? `\n${buf.trim().split('\n').slice(-40).join('\n')}` : ''}`, images: qr ? [{ data: qr.b64, mimeType: 'image/png' }] : undefined }
+}
+async function debugHw(emp: Employee, a: any): Promise<ToolResult> {
+  const act = String(a.action ?? '')
+  if (!['ports', 'flash', 'monitor', 'ble_scan'].includes(act)) return fail('action：ports / flash / monitor / ble_scan')
+  if (act === 'ports' || act === 'ble_scan') {
+    let m: debug.Machine | undefined = debug.listMachines().find((x) => x.online)
+    if (!m) return fail('没有在线的调试机')
+    if (!m.allow.control) return fail(`主人没打开「${m.name}」的「允许员工控制」`)
+    const r = await debug.run(m.id, act === 'ports' ? 'serial.list' : 'ble.scan', act === 'ble_scan' ? { sec: Math.min(30, Math.max(2, Number(a.sec) || 8)) } : {}, { emp, timeoutMs: 60_000 })
+    return r.ok ? ok(`${r.text ?? ''}${r.data ? `\n${JSON.stringify(r.data, null, 1).slice(0, 20_000)}` : ''}`) : fail(r.error ?? '没做成')
+  }
+  const t = await debugTake(emp, { device: a.port ? (a.port.startsWith('serial:') ? a.port : `serial:${a.port}`) : undefined, kind: 'serial', task: a.task })
+  if ('text' in t) return t
+  const args: Record<string, unknown> = { port: t.d.id.replace(/^serial:/, '') }
+  if (act === 'flash') {
+    const fileId = await debugFileArg(emp, t.m, a, /\.bin$/i, '固件')
+    if (typeof fileId !== 'string') return fileId
+    Object.assign(args, { fileId, baud: Number(a.baud) || 460800, offset: /^0x[0-9a-f]+$/i.test(String(a.offset ?? '')) ? a.offset : '0x0', ...(a.chip ? { chip: String(a.chip).replace(/[^\w-]/g, '') } : {}) })
+  } else Object.assign(args, { baud: Number(a.baud) || 115200, sec: Math.min(60, Math.max(1, Number(a.sec) || 10)), ...(a.reset ? { reset: true } : {}), ...(a.grep ? { grep: String(a.grep).slice(0, 200) } : {}) })
+  debug.touch(t.m.id, t.d.id, emp.id)
+  const r = await debug.run(t.m.id, act === 'flash' ? 'esp.flash' : 'serial.read', args, { device: t.d.id, emp, timeoutMs: act === 'flash' ? 10 * 60_000 : 90_000 })
+  debug.touch(t.m.id, t.d.id, emp.id)
+  return debugReply(emp, t.m, t.d, act, a, r)
+}
+
+/** 结果交给员工（截图作为图片给它看）、记进聊天里的调试卡片 */
+function debugReply(emp: Employee, m: debug.Machine, d: debug.DebugDevice, action: string, a: any, r: debug.TaskResult): ToolResult {
+  const img = r.images?.[0]
+  let url: string | undefined
+  if (img) {
+    const id = uid('f')
+    try { fs.writeFileSync(path.join(cfg.data, 'files', id), Buffer.from(img.b64, 'base64')); url = `api/files/${id}?name=${encodeURIComponent(img.name ?? 'screen.jpg')}` } catch { /* 存不下就不放卡片 */ }
+  }
+  const crash = r.data?.crash ? String(r.data.crash).slice(0, 1200) : undefined
+  debugCard(emp, m, d, { op: action, label: (LABEL[action]?.(a) ?? action), ok: r.ok, err: r.ok ? (crash ? crash.split('\n').slice(0, 3).join('\n') : undefined) : r.error, img: url, at: Date.now() })
+  if (!r.ok) return { text: r.error ?? '没做成', isError: true }
+  // 交回的文件（录屏这类）：放进聊天给主人看
+  const sent: string[] = []
+  for (const f of (Array.isArray(r.data?.files) ? r.data.files : []) as { fileId: string; name?: string }[]) {
+    const src = debug.fileOf(String(f.fileId))
+    if (!src) continue
+    const id = uid('f')
+    const name = String(f.name || src.name)
+    try { fs.copyFileSync(src.path, path.join(cfg.data, 'files', id)) } catch { continue }
+    const ext = (name.split('.').pop() ?? 'file').toUpperCase().slice(0, 4)
+    empSays(emp.id, { kind: 'file', file: { name, size: fmtSize(src.size), ext, image: /^(PNG|JPG|JPEG|GIF|WEBP)$/.test(ext), url: `api/files/${id}?name=${encodeURIComponent(name)}` } }, `[文件] ${name}`)
+    sent.push(name)
+  }
+  const size = img?.w && img?.h ? `\n（截图：原始分辨率 ${img.w}×${img.h}，点的坐标按这个）` : ''
+  const data = r.data && Object.keys(r.data).length ? `\n${JSON.stringify(r.data, null, 1).slice(0, 20_000)}` : ''
+  return { text: `${r.text ?? '好了'}${size}${data}${sent.length ? `\n（${sent.join('、')} 已经放进聊天给主人看）` : ''}`, images: r.images?.slice(0, 2).map((x) => ({ data: x.b64, mimeType: 'image/jpeg' })) }
+}
+/** 聊天里一次调试一张卡片：拿着这台设备期间的每一步（截图、说明、出错标红） */
+function debugCard(emp: Employee, m: debug.Machine, d: debug.DebugDevice, step: debug.Step) {
+  const h = debug.holderOf(m.id, d.id, emp.id)
+  const old = h?.card ? getMsg(h.card) : undefined
+  if (old?.msg.card && old.msg.card.data.device === d.id) {
+    const steps = [...(old.msg.card.data.steps ?? []), step].slice(-40)
+    patchMsg(h!.card!, { card: { ...old.msg.card, data: { ...old.msg.card.data, steps, crashes: (old.msg.card.data.crashes ?? 0) + (step.err && step.ok ? 1 : 0), errors: (old.msg.card.data.errors ?? 0) + (step.ok ? 0 : 1), last: step.at } } })
+    return
+  }
+  const card: Card = { id: uid('c'), type: 'debug', v: 1, state: 'open', level: 'info', data: { machine: m.id, machineName: m.name, device: d.id, deviceName: d.name, size: d.w && d.h ? `${d.w}×${d.h}` : '', task: h?.task ?? '', emp: emp.id, steps: [step], crashes: step.err && step.ok ? 1 : 0, errors: step.ok ? 0 : 1, since: step.at, last: step.at }, actions: [{ id: 'debug:stop', label: '停止调试', style: 'ghost' }] }
+  const msg = empSays(emp.id, { kind: 'card', card }, `[调试] ${d.name}`)
+  if (h) h.card = msg.id
 }
 
 // ---------- 少确认（trust.ts） ----------

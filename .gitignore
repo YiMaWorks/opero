@@ -25,3 +25,7 @@ out/
 code/web/dist/
 .opero-data/
 code/web/src/i18n/parts/
+
+# Swift Package（code/apple/DebugMac）
+.build/
+.swiftpm/

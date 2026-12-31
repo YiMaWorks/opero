@@ -1,4 +1,5 @@
 // 内核卡片：一份描述（Card）→ 一个组件。按钮统一交给 onAction（= 走网关调工具 / 打开面板）。
+import { DebugCard } from './DebugCard'
 import { useEffect, useState } from 'react'
 import type { Card, CardAction } from '../types'
 import { IconCheck, IconChevron } from './icons'
@@ -16,6 +17,7 @@ const KIND: Record<Card['type'], { label: string; cls: string }> = {
   ask: { label: '提问', cls: 'k-primary' },
   generic: { label: '', cls: 'k-mute' },
   run: { label: '', cls: 'k-mute' },
+  debug: { label: '调试', cls: 'k-info' },
 }
 
 // 按钮的轻重：主按钮（实心）只有一个、放最前；普通按钮描边；ghost 是文字链接，靠右。一眼看出该点哪个
@@ -269,6 +271,9 @@ export function CardView({ card, onAction }: { card: Card; onAction: OnAction })
 
     case 'run':
       return <RunFoot card={card} onAction={onAction} />
+
+    case 'debug':
+      return <DebugCard card={card} onAction={onAction} />
 
     default:
       if (d.ch) return <MsgCard card={card} onAction={onAction} />

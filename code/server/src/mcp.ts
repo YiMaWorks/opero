@@ -43,10 +43,10 @@ async function api(method: string, path: string, body?: unknown): Promise<any> {
   }
 }
 
-async function call(name: string, args: unknown): Promise<{ text: string; isError?: boolean }> {
+async function call(name: string, args: unknown): Promise<{ text: string; isError?: boolean; images?: { data: string; mimeType: string }[] }> {
   let r = await api('POST', '/api/mcp/call', { name, args })
   while (!r.done) r = await api('GET', `/api/mcp/wait/${encodeURIComponent(r.job)}`)
-  return { text: String(r.text ?? ''), isError: !!r.isError }
+  return { text: String(r.text ?? ''), isError: !!r.isError, images: Array.isArray(r.images) ? r.images : undefined }
 }
 
 const rl = readline.createInterface({ input: process.stdin })
@@ -72,7 +72,8 @@ rl.on('line', async (line) => {
       }
       case 'tools/call': {
         const r = await call(String(params?.name ?? ''), params?.arguments ?? {})
-        reply(id, { content: [{ type: 'text', text: r.text }], isError: !!r.isError })
+        // 调试机的截图：作为图片交给 AI（它能看）
+        reply(id, { content: [{ type: 'text', text: r.text }, ...(r.images ?? []).map((im) => ({ type: 'image', data: im.data, mimeType: im.mimeType }))], isError: !!r.isError })
         return
       }
       default:
